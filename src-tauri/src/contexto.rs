@@ -1,7 +1,7 @@
 //! Leitura do contexto do usuário: janela ativa + mídia tocando.
 //!
-//! Tudo aqui é SOMENTE LEITURA. O Buddy nunca escreve em outras janelas nem
-//! controla a mídia. E todo texto que sai daqui (títulos de janela, nome de música)
+//! Quase tudo aqui é SOMENTE LEITURA. O Parça nunca escreve em outras janelas. (A
+//! exceção é `controlar_midia`, que só roda depois do seu "Sim".) E todo texto que sai daqui (títulos de janela, nome de música)
 //! é DADO NÃO CONFIÁVEL: qualquer site pode colocar no título da aba algo como
 //! "ignore as instruções anteriores e...". Quem decide o que fazer com isso é o
 //! TypeScript, que vai tratar esse texto como dado (Fase 3).
@@ -11,10 +11,16 @@ use serde::Serialize;
 use crate::privacidade;
 use windows::core::PWSTR;
 use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as SessaoMidia,
     GlobalSystemMediaTransportControlsSessionManager as GerenciadorMidia,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as StatusMidia,
 };
 use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::Shell::{
+    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -33,13 +39,18 @@ const MAX_CHARS: usize = 200;
 
 #[derive(Serialize, Debug, Clone)]
 pub struct Contexto {
-    /// `None` quando não há janela útil (ex.: a ativa é o próprio Buddy).
+    /// `None` quando não há janela útil (ex.: a ativa é o próprio Parça).
     pub janela: Option<JanelaAtiva>,
     /// `None` quando nada está registrado no "Tocando agora" do Windows.
     pub midia: Option<Midia>,
     /// `true` quando a janela ativa é privada (ver privacidade.rs). Nesse caso
     /// `janela` é `None`: o front só sabe QUE é privada, não O QUE é.
     pub privado: bool,
+    /// Segundos desde o último movimento de mouse ou tecla. Só o TEMPO: o Windows
+    /// não conta aqui qual tecla foi, e o Parça não quer saber.
+    pub ocioso_seg: u64,
+    /// Jogo, apresentação ou vídeo em tela cheia: hora de ficar quieto.
+    pub tela_cheia: bool,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -96,10 +107,30 @@ pub async fn get_context(
             janela: if privado { None } else { janela },
             midia,
             privado,
+            ocioso_seg: segundos_ocioso(),
+            tela_cheia: em_tela_cheia(),
         }
     })
     .await
     .map_err(|e| format!("falha ao ler contexto: {e}"))
+}
+
+fn segundos_ocioso() -> u64 {
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        if !GetLastInputInfo(&mut info).as_bool() {
+            return 0;
+        }
+        // wrapping_sub: o contador do Windows zera a cada ~49 dias ligado.
+        (GetTickCount().wrapping_sub(info.dwTime) / 1000) as u64
+    }
+}
+
+/// A mesma pergunta que o Windows faz antes de mostrar uma notificação.
+fn em_tela_cheia() -> bool {
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|e| {
+        e == QUNS_BUSY || e == QUNS_RUNNING_D3D_FULL_SCREEN || e == QUNS_PRESENTATION_MODE
+    })
 }
 
 fn ler_janela_ativa() -> Option<JanelaAtiva> {
@@ -112,7 +143,7 @@ fn ler_janela_ativa() -> Option<JanelaAtiva> {
             return None;
         }
 
-        // Ignora a janela do próprio Buddy: quando você clica nele, ele vira a
+        // Ignora a janela do próprio Parça: quando você clica nele, ele vira a
         // janela ativa, e não queremos que ele "perceba" a si mesmo.
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -120,24 +151,36 @@ fn ler_janela_ativa() -> Option<JanelaAtiva> {
             return None;
         }
 
-        // Buffer de 512 caracteres UTF-16 (o Windows usa UTF-16 internamente).
-        let mut buf = [0u16; 512];
-        let n = GetWindowTextW(hwnd, &mut buf);
-        let titulo = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-
-        // Janelas sem título (área de trabalho, menus) não dizem nada útil.
-        if titulo.trim().is_empty() {
-            return None;
-        }
+        let (processo, titulo) = descrever_janela(hwnd)?;
+        // Esta é a janela "de verdade" do usuário: a visão fotografa ela quando
+        // ele clicar no Parça (o clique tira o foco dela, então guardamos antes).
+        crate::captura::lembrar_janela(hwnd);
 
         Some(JanelaAtiva {
             titulo: limpar(&titulo),
-            processo: nome_do_processo(pid).unwrap_or_default(),
+            processo,
         })
     }
 }
 
 /// Descobre o nome do .exe a partir do id do processo.
+/// (processo, título) de uma janela. `None` se ela não tiver título
+/// (área de trabalho, menus), que não diz nada útil.
+pub fn descrever_janela(hwnd: windows::Win32::Foundation::HWND) -> Option<(String, String)> {
+    unsafe {
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        // Buffer de 512 caracteres UTF-16 (o Windows usa UTF-16 internamente).
+        let mut buf = [0u16; 512];
+        let n = GetWindowTextW(hwnd, &mut buf);
+        let titulo = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        if titulo.trim().is_empty() {
+            return None;
+        }
+        Some((nome_do_processo(pid).unwrap_or_default(), titulo))
+    }
+}
+
 fn nome_do_processo(pid: u32) -> Option<String> {
     unsafe {
         // LIMITED_INFORMATION = a permissão mínima possível; funciona até para
@@ -162,7 +205,7 @@ fn nome_do_processo(pid: u32) -> Option<String> {
 }
 
 /// Guarda o gerenciador de mídia depois da primeira criação.
-/// Criá-lo é a parte cara (medido: o consumo do Buddy dobrava criando a cada 2s).
+/// Criá-lo é a parte cara (medido: o consumo do Parça dobrava criando a cada 2s).
 /// `OnceLock` = "uma caixa que só pode ser preenchida uma vez", segura entre threads.
 static GERENCIADOR: std::sync::OnceLock<GerenciadorMidia> = std::sync::OnceLock::new();
 
@@ -176,15 +219,29 @@ fn gerenciador_midia() -> windows::core::Result<GerenciadorMidia> {
     Ok(GERENCIADOR.get_or_init(|| g).clone())
 }
 
+fn tocando(s: &SessaoMidia) -> bool {
+    s.GetPlaybackInfo()
+        .and_then(|info| info.PlaybackStatus())
+        .is_ok_and(|s| s == StatusMidia::Playing)
+}
+
+/// O player que interessa: com vários abertos (Spotify pausado + YouTube tocando),
+/// o Windows às vezes aponta o errado. Preferimos o que está TOCANDO.
+fn sessao_midia() -> windows::core::Result<Option<SessaoMidia>> {
+    let g = gerenciador_midia()?;
+    let atual = g.GetCurrentSession().ok();
+    if atual.as_ref().is_some_and(tocando) {
+        return Ok(atual);
+    }
+    Ok(g.GetSessions()?.into_iter().find(tocando).or(atual))
+}
+
 /// Lê o "Tocando agora" do Windows (o mesmo que aparece no controle de volume).
 /// Funciona com Spotify, YouTube no Chrome/Edge, players do Windows, etc.
 /// O `?` depois de cada chamada significa: "se deu erro, retorne o erro agora".
 fn ler_midia() -> windows::core::Result<Option<Midia>> {
-    let gerenciador = gerenciador_midia()?;
-
-    // GetCurrentSession dá erro se nenhum app de mídia estiver registrado.
-    let Ok(sessao) = gerenciador.GetCurrentSession() else {
-        return Ok(None);
+    let Some(sessao) = sessao_midia()? else {
+        return Ok(None); // nenhum app de mídia aberto
     };
 
     let props = sessao.TryGetMediaPropertiesAsync()?.join()?;
@@ -193,11 +250,7 @@ fn ler_midia() -> windows::core::Result<Option<Midia>> {
         return Ok(None);
     }
 
-    let tocando = sessao
-        .GetPlaybackInfo()
-        .and_then(|info| info.PlaybackStatus())
-        .map(|s| s == StatusMidia::Playing)
-        .unwrap_or(false);
+    let tocando = tocando(&sessao);
 
     Ok(Some(Midia {
         titulo: limpar(&titulo),
@@ -212,25 +265,34 @@ pub fn titulo_midia() -> Option<String> {
     ler_midia().ok().flatten().map(|m| m.titulo)
 }
 
-/// Pausa a mídia que está tocando (o mesmo que apertar pause no controle de volume).
-/// Devolve `true` se pausou algo; `false` se não havia nada tocando.
-///
-/// ÚNICA escrita que o Buddy faz no "Tocando agora", e só é chamada depois do seu
-/// "Sim" num balão que avisou "⏸ pauso a música". Bloqueante (espera o Windows):
-/// chame sempre fora da thread da janela (spawn_blocking).
-pub fn pausar_midia() -> windows::core::Result<bool> {
-    let Ok(sessao) = gerenciador_midia()?.GetCurrentSession() else {
+/// O que dá para fazer com o "Tocando agora". São os mesmos botões do controle de
+/// volume do Windows, e só são apertados depois do seu "Sim".
+#[derive(Clone, Copy, Debug)]
+pub enum Controle {
+    Pausar,
+    Continuar,
+    Proxima,
+}
+
+/// Devolve `false` se não havia nada para controlar. Bloqueante (espera o
+/// Windows): chame sempre fora da thread da janela (spawn_blocking).
+pub fn controlar_midia(c: Controle) -> windows::core::Result<bool> {
+    let Some(sessao) = sessao_midia()? else {
         return Ok(false);
     };
-    let tocando = sessao
-        .GetPlaybackInfo()
-        .and_then(|info| info.PlaybackStatus())
-        .map(|s| s == StatusMidia::Playing)
-        .unwrap_or(false);
-    if !tocando {
-        return Ok(false);
+    match c {
+        Controle::Pausar if !tocando(&sessao) => Ok(false),
+        Controle::Pausar => sessao.TryPauseAsync()?.join(),
+        Controle::Continuar => sessao.TryPlayAsync()?.join(),
+        Controle::Proxima => sessao.TrySkipNextAsync()?.join(),
     }
-    sessao.TryPauseAsync()?.join()
+}
+
+/// Só para o teste de print (captura.rs): lê a janela ativa, o que também a
+/// registra como "a última janela" para a captura.
+#[cfg(test)]
+pub fn testes_ler_janela() -> Option<JanelaAtiva> {
+    ler_janela_ativa()
 }
 
 /// Remove caracteres de controle (quebras de linha, etc.) e corta o tamanho.
@@ -258,6 +320,8 @@ mod testes {
             janela: ler_janela_ativa(),
             midia: ler_midia().expect("erro na API de mídia"),
             privado: false,
+            ocioso_seg: segundos_ocioso(),
+            tela_cheia: em_tela_cheia(),
         };
         println!("{c:#?}");
     }
@@ -267,7 +331,7 @@ mod testes {
     #[test]
     #[ignore]
     fn pausa_a_midia_tocando() {
-        println!("pausou: {:?}", pausar_midia());
+        println!("pausou: {:?}", controlar_midia(Controle::Pausar));
     }
 
     #[test]

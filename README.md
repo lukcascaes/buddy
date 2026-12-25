@@ -1,13 +1,19 @@
-# Buddy
+# Parça
 
-Mascote de desktop para Windows que fica por cima das outras janelas, percebe o
-que você está fazendo (janela ativa + música tocando) e puxa conversa sozinho,
-usando uma IA **local** (Ollama). Ele **nunca** faz nada sem o seu clique em "Sim".
+> Nasceu como "Buddy". A pasta do projeto, o repositório e a pasta de dados
+> (`com.buddy.desktop`) mantêm o nome antigo para ninguém perder chaves e configurações.
 
-- Tauri v2 (Rust mínimo) + TypeScript/Vite, sem framework
-- IA local via Ollama, sem API paga e sem chave
-- Só texto por enquanto; a arquitetura está pronta para um modelo de visão
-- Personagem: uma bolinha creme cujos olhos seguem o seu mouse, com um LED de status
+Um bichinho que mora na tela do Windows, percebe o que você está fazendo (janela
+ativa + o que está tocando), vem até perto do seu mouse e puxa conversa. Ele
+**nunca** faz nada sem o seu clique em "Sim".
+
+- **Comenta e oferece:** "amo esse set" → "queria te mostrar outro, posso?" → mostra
+  o vídeo exato → pausa o que toca → abre → "esse é bom demais"
+- **Conversa:** dá para responder por texto e pedir coisas ("toca algo sem letra", "pausa aí")
+- **Olha a tela quando você pede** e explica, por exemplo, um erro no código
+- **Aprende seus gostos** de um dia para o outro, e você vê e apaga tudo
+- Tauri v2 (Rust) + TypeScript/Vite, sem framework
+- IA gratuita na nuvem: **Gemini** e **Groq**, um cobrindo o outro
 
 ---
 
@@ -18,19 +24,16 @@ usando uma IA **local** (Ollama). Ele **nunca** faz nada sem o seu clique em "Si
 | Node 20+ | front (Vite/TypeScript) | `winget install OpenJS.NodeJS.LTS` |
 | Rust (MSVC) | backend do Tauri | `winget install Rustlang.Rustup` |
 | VS Build Tools (C++) | linker que o Rust usa no Windows | `winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
-| Ollama | IA local | `winget install Ollama.Ollama` |
 | WebView2 | motor da janela | já vem no Windows 11 |
+| Uma chave de IA (grátis) | pensar | [Gemini](https://aistudio.google.com/apikey) e/ou [Groq](https://console.groq.com/keys) |
+
+Na primeira vez, o próprio Parça leva você até **Configurações → IA** para colar a
+chave. Uma já basta; com as duas, se uma falhar a outra responde.
 
 > **Controle Inteligente de Aplicativos (Smart App Control):** se estiver ligado,
 > o Windows bloqueia os executáveis que o Rust gera ao compilar
 > (`os error 4551`). É preciso desligá-lo em *Segurança do Windows → Controle de
 > aplicativos e do navegador*.
-
-Depois, baixe pelo menos um modelo:
-
-```powershell
-ollama pull qwen2.5:7b
-```
 
 ## Como rodar
 
@@ -43,11 +46,14 @@ A primeira compilação leva uns 5 minutos; as seguintes, segundos. Em modo dev,
 editar arquivos `.ts`/`.css` atualiza na hora e editar `.rs` recompila e reabre.
 
 **Usando:**
-- **Clique** no Buddy: ele fala na hora sobre o que você está fazendo.
+- **Clique** no Parça: ele fala sobre o que você está fazendo.
+- **Balãozinho 💬** no balão: escrever para ele. O **olho** manda junto um print da janela.
+- **Segurar o clique** (~0,7 s, sem mexer): ele olha a tela e comenta (~3 s).
 - **Duplo clique:** dorme (modo "não perturbe"). Outro duplo clique acorda.
-- **Arrastar:** move o Buddy pela tela.
+- **Arrastar:** muda ele de lugar.
+- **Fones:** aparecem quando tem algo tocando.
 - **LED na bochecha:** laranja = tudo ok · pulsando = pensando ·
-  vermelho = o Ollama não responde · apagado = dormindo.
+  vermelho = sem chave ou a IA não respondeu · apagado = dormindo.
 - **Ícone na bandeja** (perto do relógio): **Configurações…**, não perturbe e **Sair**.
 
 ### Gerar o executável otimizado
@@ -56,26 +62,33 @@ editar arquivos `.ts`/`.css` atualiza na hora e editar `.rs` recompila e reabre.
 npm run tauri build
 ```
 
-Saída: `src-tauri\target\release\buddy.exe` e um instalador em
+Saída: `src-tauri\target\release\parca.exe` e um instalador em
 `src-tauri\target\release\bundle\nsis\` (na primeira vez o Tauri baixa o NSIS
 para montar o instalador). Para gerar só o `.exe`, sem instalador:
 `npx tauri build --no-bundle`. O executável não é assinado, então o Windows
 (SmartScreen) vai avisar em outros PCs.
 
-## Como trocar o modelo
+## A IA
 
-1. Baixe o modelo: `ollama pull llama3.2:3b` (veja os baixados com `ollama list`).
-2. Bandeja → **Configurações…** → **IA** → escolha na lista (vale na hora).
-
-| Modelo | Tamanho | Observação |
+| | Gemini (principal) | Groq (reserva) |
 |---|---|---|
-| `qwen2.5:7b` (padrão) | 4,7 GB | melhor português e melhor em seguir o formato |
-| `llama3.2:3b` | 2,0 GB | mais rápido e leve; sugestões mais genéricas |
+| Modelo padrão | `gemini-3.5-flash-lite` | `openai/gpt-oss-120b` (com imagem: `qwen/qwen3.8-27b`) |
+| Tempo por resposta (medido, mediana) | ~2 s | ~0,6 s |
+| Limite grátis visto na conta | ~500 pedidos/dia, 15/min | 1.000 pedidos/dia, 8 mil tokens/min |
+
+O principal tem 2,5 s para responder. Passou disso, perguntamos também à reserva e
+vale quem chegar primeiro. Quem responde "limite atingido" descansa pelo tempo que o
+provedor pedir. Dá para inverter os papéis e trocar os modelos em Configurações → IA.
+
+Os números acima saem de `scripts/avaliar-ia.mts`: 12 situações (música, código,
+prompt injection, pedidos por texto...) com o prompt, a validação e os filtros do app.
+Na última rodada completa o Gemini acertou 11 de 12 (a que faltou foi um erro 503 dele).
+É uma amostra pequena: serve para comparar modelos, não é uma nota definitiva.
 
 ## Configuração
 
 O jeito fácil é a janela **Configurações** (bandeja → Configurações…): o que eu
-vejo, memória, modo silencioso, modelo e frequência. Cada mudança vale na hora.
+vejo, memória, IA, jeito dele, sugestões e frequência. Cada mudança vale na hora.
 
 Por baixo, tudo fica em `%APPDATA%\com.buddy.desktop\config.toml` (com
 comentários). Dá para editar à mão (opção avançada, no rodapé da janela).
@@ -84,20 +97,35 @@ da janela ou do arquivo.
 
 | Chave | Padrão | O que faz |
 |---|---|---|
-| `ollama_url` | `http://localhost:11434` | onde está o Ollama |
-| `modelo` | `qwen2.5:7b` | modelo usado |
+| `provedor` | `gemini` | quem responde primeiro (`gemini` ou `groq`) |
+| `modelo_gemini`, `modelo_groq` | ver acima | modelo de cada um |
+| `visao_na_nuvem` | `false` | pode olhar a tela quando você pede |
+| `personalidade` | `amigo` | `amigo`, `zoeiro` ou `calmo` |
+| `perto_do_mouse` | `true` | vem até o mouse para falar |
+| `aprender_gostos` | `true` | lembra seus gostos entre sessões (`gostos.json`) |
+| `destino_sugestoes` | `youtube_tocar` | `youtube_tocar`, `youtube_busca` ou `web` |
 | `buscador` | `https://www.google.com/search` | busca do "Sim" (precisa ser https; texto vai em `?q=`) |
 | `intervalo_entre_falas_seg` | 180 | mínimo entre falas automáticas (mín. 30) |
 | `silencio_apos_recusa_min` | 60 | após "Agora não", não volta ao mesmo assunto |
 | `estabilizar_seg` | 4 | contexto precisa ficar parado antes de pensar |
 | `leitura_contexto_seg` | 2 | frequência de leitura da janela/mídia |
 | `balao_seg` | 12 | tempo do balão na tela (pausa com o mouse em cima) |
-| `apps_ignorados` | `[]` | `.exe` extras que o Buddy não deve ver |
+| `apps_ignorados` | `[]` | `.exe` extras que o Parça não deve ver |
 | `titulos_ignorados` | `[]` | trechos de título extras (ex.: `"Projeto Secreto"`) |
 
 ### Privacidade
 
-Além do que você puser na config, o Buddy **sempre** ignora (lista embutida em
+**O que sai do seu PC:** a cada fala, vão para o Gemini ou o Groq o título da janela
+ativa, a mídia tocando, um resumo do seu uso recente (nomes de programas e minutos), a
+conversa de vocês e o resumo dos gostos. No plano grátis do Gemini, o Google pode usar
+esse conteúdo, com revisão humana. O **print** só vai quando você pede e se a opção
+estiver ligada; é só da janela ativa, sem a barra de abas do navegador, e nunca é salvo.
+
+**O que fica no PC:** as chaves, no cofre de senhas do Windows (nunca no config nem no
+front), e os gostos, em `gostos.json`. Dá para ver e apagar item por item em
+Configurações → Memória.
+
+Além do que você puser na config, o Parça **sempre** ignora (lista embutida em
 `src-tauri/src/privacidade.rs`, que a config não consegue remover):
 
 - **Apps:** WhatsApp, Discord, Telegram, Signal, Messenger, Slack, Teams,
@@ -108,17 +136,20 @@ Além do que você puser na config, o Buddy **sempre** ignora (lista embutida em
   Receita, INSS, gerenciadores de senha e **abas anônimas/InPrivate**.
 
 Numa janela privada, o título é descartado **no Rust** (nem chega ao front ou ao
-modelo) e o Buddy não puxa assunto, nem sobre a música. Isso vale com ou sem
+modelo) e o Parça não puxa assunto, nem sobre a música. Isso vale com ou sem
 "não perturbe".
 
 ## Como testar
 
-- **Console:** botão direito no Buddy → Inspecionar → Console. Mostra contexto,
+- **Console:** botão direito no Parça → Inspecionar → Console. Mostra contexto,
   resposta crua do modelo, rejeições do zod e o motivo de ele *não* falar.
   Para ler o contexto na hora, digite `await buddyContexto()`.
-- **Testes do Rust** (contexto real, allowlist, config):
+- **Testes:**
   ```powershell
-  cd src-tauri; cargo test -- --nocapture
+  npm test
+  ```
+  ```powershell
+  cargo test --manifest-path src-tauri/Cargo.toml
   ```
 
 ---
@@ -131,13 +162,14 @@ modelo) e o Buddy não puxa assunto, nem sobre a música. Isso vale com ou sem
                   │ regras.ts    → não perturbe? falou há pouco? "Agora não"?       │
                   │ ia/prompt.ts → contexto vira DADO dentro de <contexto>          │
                   │ ia/esquema.ts→ zod valida a resposta (inválida = ignorada)      │
-                  │ ui/balao.ts  → pergunta + 🔎 o que será feito → "Sim"?          │
+                  │ ia/filtros.ts→ corrige repetição, oferta sem botão, mentira     │
+                  │ ui/balao.ts  → comenta → pergunta + o que será feito → "Sim"?   │
                   └───────┬─────────────────────┬──────────────────────┬────────────┘
                    invoke │              invoke │               invoke │
                   ┌───────▼───────┐   ┌─────────▼────────┐   ┌─────────▼─────────┐
    Rust (executa) │ get_context   │   │ ask_llm          │   │ executar_acao     │
-                  │ Win32 + GSMTC │   │ reqwest → Ollama │   │ enum fechado +    │
-                  │ + privacidade │   │ (sem CORS)       │   │ URL montada aqui  │
+                  │ Win32 + GSMTC │   │ Gemini ⇄ Groq    │   │ enum fechado +    │
+                  │ + privacidade │   │ (chave no cofre) │   │ URL montada aqui  │
                   └───────────────┘   └──────────────────┘   └───────────────────┘
                   config.rs (config.toml validado) · bandeja.rs (não perturbe, sair)
 ```
@@ -148,13 +180,17 @@ modelo) e o Buddy não puxa assunto, nem sobre a música. Isso vale com ou sem
 | `src/regras.ts` | "devo falar agora?" (puro, testável, sem Tauri) |
 | `src/contexto.ts` | polling do contexto e detecção de mudança real |
 | `src/ia/prompt.ts` | system prompt e montagem do contexto como dado |
-| `src/ia/esquema.ts` | contrato da resposta (zod → também vira JSON Schema p/ Ollama) |
-| `src/ia/cerebro.ts` | chama `ask_llm` / `executar_acao` |
+| `src/ia/esquema.ts` | contrato da resposta (zod → também vira o JSON Schema da API) |
+| `src/ia/filtros.ts` | o que o código corrige na resposta do modelo |
+| `src/ia/cerebro.ts` | chama os comandos Rust de IA e ações |
+| `src/memoria.ts` / `src/gostos.ts` | últimas horas (só RAM) / entre sessões (arquivo) |
 | `src/ui/*` | personagem (SVG) e balão |
-| `src/janela/*` | click-through e posição na tela |
+| `src/janela/*` | click-through, posição e a "visita" ao mouse |
 | `src-tauri/src/contexto.rs` | janela ativa (Win32) + mídia (GSMTC) |
-| `src-tauri/src/privacidade.rs` | o que o Buddy nunca vê (apps e títulos) |
-| `src-tauri/src/ia.rs` | chamada ao Ollama |
+| `src-tauri/src/privacidade.rs` | o que o Parça nunca vê (apps e títulos) |
+| `src-tauri/src/ia.rs` | quem responde: principal, reserva e print da tela |
+| `src-tauri/src/nuvem.rs` | pedidos ao Gemini/Groq, chaves e uso |
+| `src-tauri/src/captura.rs` | print da janela ativa e foco do teclado |
 | `src-tauri/src/acoes.rs` | allowlist de ações |
 | `src-tauri/src/config.rs` | arquivo de config |
 | `src-tauri/src/bandeja.rs` | ícone da bandeja |
@@ -166,9 +202,10 @@ Títulos de janela são controlados por qualquer site, então são tratados como
 
 1. Contexto vai como JSON dentro de `<contexto>`, com aviso explícito no prompt;
    `<` vira `\u003c` para o título não conseguir "fechar" a tag.
-2. O Ollama recebe o JSON Schema da resposta (structured outputs).
+2. A API recebe o JSON Schema da resposta (structured outputs).
 3. zod valida tudo; qualquer desvio descarta a resposta inteira.
 4. O Rust só aceita ações do `enum` e monta a URL ele mesmo (texto só no `?q=`).
+   Vídeo, só um que o próprio Rust achou.
 5. O balão mostra exatamente o que o "Sim" fará, e nada roda sem esse clique.
 
 O que realmente garante a segurança são as camadas 3, 4 e 5. A 1 ajuda, mas
@@ -176,28 +213,26 @@ nenhum modelo é imune a injection.
 
 ### Como ele decide o que dizer
 
-O modelo recebe, além da janela e da música, uma **memória curta** (só em RAM,
-sem janelas privadas, sem lista de títulos):
+Além da janela e da mídia, a IA recebe:
 
-- horário e **período do dia** (entregue pronto: modelos pequenos erram ao
-  deduzir "é madrugada?" a partir de "00:47");
-- minutos seguidos **na janela** e **no mesmo programa**;
-- **faixas seguidas** do mesmo artista e as últimas 5 faixas;
-- programas mais usados nos últimos 30 min;
-- **o que ele já disse** e sua reação (aceitou, recusou, ignorou).
+- horário e período do dia, minutos no mesmo programa e faixas recentes;
+- **o que ele já disse** e sua reação (aceitou, recusou, ignorou);
+- **seus gostos**: quem você mais ouve, o que aceitou, o que recusou e o que você contou.
+  Só entra como "contou" algo que veio de uma mensagem sua: um título de site não
+  consegue plantar uma lembrança falsa.
+
+**Quando ele fica quieto:** não perturbe, janela privada, tela cheia, você longe do PC,
+falou há pouco, ou você recusou aquele assunto.
 
 **Marcos de tempo:** aos 45, 90, 150 e 240 min seguidos no mesmo programa, ele
 ganha um motivo para falar mesmo sem nada mudar na tela (ex.: sugerir pausa de
 madrugada). Ainda passa pelas regras de frequência.
 
 **O código corrige o que o modelo erra** (vistos em teste, não hipotéticos):
-- sugestão de algo que você **recusou** (2h) ou **ignorou** (20 min) → o modelo
-  recebe a lista em `nao_sugerir` e, se insistir, o código descarta (comparando
-  só nomes: "show", "concert", "mix" não contam);
-- **oferta sem ação** ("quer ouvir...?" com só um botão Ok) → descartada;
-- fala com **caracteres chineses/japoneses** (o qwen às vezes escorrega) → descartada;
-- busca inventada em **marco de tempo** ("pausa para café") → ação removida;
-- no **clique**, se a resposta for descartada, ele tenta até 3 vezes.
+- sugestão repetida, recusada ou do mesmo artista que já toca → fica só o comentário;
+- **oferta sem botão** ("quer ouvir...?") ou "pausado!" sem ter pausado → descartada;
+- fala com caracteres chineses/japoneses → descartada;
+- vídeo com menos de 1 min ou que não tem a ver com a busca → fora da escolha.
 
 Debug no console (modo dev): `buddyMemoria()` mostra exatamente o que vai ao modelo.
 
@@ -211,47 +246,25 @@ Debug no console (modo dev): `buddyMemoria()` mostra exatamente o que vai ao mod
   pela GPU a cada quadro; por isso ele fica parado em repouso.
 - Polling (contexto a cada 2s, cursor a cada 40–150 ms) em vez de eventos do
   Windows (`SetWinEventHook`, eventos do GSMTC). Barato, mas não elegante.
-- A primeira fala depois de um tempo parado demora (o Ollama descarrega o
-  modelo após 10 min e leva ~30s para recarregar).
 
 **Comportamento**
-- Modelos pequenos ainda erram: às vezes contam errado ("quase 2h" com 35 min)
-  ou inventam o que você está fazendo. O código filtra os erros mais comuns,
-  não todos. A busca mostrada no balão (🔎) deixa você conferir antes do "Sim".
-- A memória some ao fechar o app (de propósito, por privacidade), então o
-  "Agora não" e o que ele já disse também.
-- Com vários players abertos, o GSMTC pode reportar o que você não está ouvindo.
-- Clicar no Buddy rouba o foco da janela em que você estava.
+- A IA ainda erra: às vezes inventa um artista ou exagera num elogio. O balão mostra o
+  título real do vídeo, então você confere antes do "Sim".
+- Sem internet ele não pensa: não existe mais IA local (saiu na v0.2; travava a tela).
 - A privacidade por título é por palavra-chave: um banco que não está na lista,
   ou um site que não põe o nome no título, passa. Revise a lista para o seu uso
   e acrescente em `titulos_ignorados`.
-- Não inicia junto com o Windows.
 
 **Técnicos**
 - "Tocar no YouTube" lê a página de resultados do YouTube (sem API, sem chave)
   e escolhe o mais assistido entre os 5 primeiros. Não é uma API oficial: se o
   YouTube mudar a página, ele cai no plano B (abre a busca). Só abre
   `youtube.com/watch?v=<id>` com id validado.
-- CSP desligada (`"csp": null`). Mitigado por sempre usar `textContent`, mas o
-  certo é definir uma CSP restrita no `tauri.conf.json`.
 - Monitores com escalas diferentes podem desalinhar a área clicável ao arrastar.
-- Testes de TypeScript foram scripts avulsos; falta um runner (ex.: Vitest).
 - Executável não assinado.
 
 ## Próximos passos
 
-**Controle de mídia** (pedido): novas ações na allowlist, `proxima_faixa`,
-`pausar` e `tocar`, usando o próprio GSMTC (`TrySkipNextAsync` etc.). Mesmo
-modelo de segurança: `enum` no Rust + "Sim" obrigatório. Alternativa simples:
-`buscador` apontando para o YouTube.
-
-**Visão** (modelo que entende imagem):
-1. Rust: comando `capturar_janela()` que tira print **só da janela ativa**
-   (Windows.Graphics.Capture ou `PrintWindow`), reduz para ~768px e devolve PNG
-   em base64. Respeita `apps_ignorados`. Nunca salva em disco.
-2. `ask_llm` ganha um campo opcional `imagens: Vec<String>`, que vai no `images`
-   da mensagem do Ollama. O resto do fluxo (zod, allowlist, "Sim") não muda.
-3. Modelo: `qwen2.5vl:7b` ou `gemma3:4b` (bem mais pesados que os de texto).
-4. Regras novas: visão só no **clique** ou com intervalo bem maior, porque é cara.
-5. Atenção: texto **dentro da imagem** também pode ser prompt injection, e um
-   print pode conter dados sensíveis. Opção na config para desligar a visão.
+- Assinar o executável (para o SmartScreen não reclamar em outros PCs).
+- Trocar o polling por eventos do Windows (`SetWinEventHook` e os do GSMTC).
+- Testar com monitores de escalas diferentes.

@@ -1,9 +1,9 @@
 /**
- * Ponto de entrada do front.
- * Fase 1: personagem, balão e click-through.
- * Fase 2: lê o contexto (janela ativa + mídia).
- * Fase 3: modelo + validação + fluxo balão → permissão ("Sim") → ação.
- * Fase 4: regras de frequência, "Agora não", não perturbe (bandeja) e config.
+ * Ponto de entrada do front: junta tudo.
+ *
+ * O caminho de uma fala:
+ *   contexto mudou → regras deixam? → IA pensa → filtros → ele vem até o mouse
+ *   → comenta → oferece (com o vídeo exato) → "Sim"? → faz e narra → volta
  */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -14,24 +14,31 @@ import {
   aoMudarNaoPerturbe,
   carregarConfig,
   definirNaoPerturbe,
+  lerGostos,
   lerNaoPerturbe,
+  salvarGostos,
   type Config,
 } from "./config";
 import { obterContexto, observarContexto, type Contexto } from "./contexto";
-import { executarAcao, ollamaNoAr, pensar } from "./ia/cerebro";
+import { encaminharLogs } from "./depuracao";
+import { Gostos } from "./gostos";
+import { estadoIa, executarAcao, pensar, prepararVisao, procurarVideo, type Acao } from "./ia/cerebro";
 import type { RespostaModelo } from "./ia/esquema";
+import { artistaDe, filtrar } from "./ia/filtros";
 import type { Mudanca } from "./ia/prompt";
 import { iniciarClickThrough } from "./janela/clickThrough";
 import { posicionarNoCanto } from "./janela/posicao";
-import { Memoria, termos } from "./memoria";
+import { Visita } from "./janela/visita";
+import { Memoria } from "./memoria";
 import { assuntoDe, Regras } from "./regras";
 import { Balao } from "./ui/balao";
 import { Personagem } from "./ui/personagem";
 
 const personagem = new Personagem(document.querySelector<HTMLElement>("#buddy")!);
 const balao = new Balao(document.querySelector<HTMLElement>("#balao")!);
+const visita = new Visita();
 
-/** Config atual. `let` porque é trocada quando você recarrega pela bandeja. */
+/** Config atual. `let` porque é trocada quando você muda algo nas Configurações. */
 let config: Config;
 
 const regras = new Regras(() => ({
@@ -39,41 +46,66 @@ const regras = new Regras(() => ({
   silencioAposRecusaMs: config.silencio_apos_recusa_min * 60_000,
 }));
 
-/** Fase 6: o que você fez nos últimos minutos e o que ele já disse. */
+/** O que você fez nas últimas horas e o que ele já disse (só na RAM). */
 const memoria = new Memoria();
+/** O que ele aprendeu sobre você entre sessões (gostos.json). */
+let gostos = new Gostos();
 
 /**
  * Marcos de tempo: ao passar destes minutos seguidos no mesmo programa, o
- * Buddy tem um motivo para puxar assunto mesmo sem nada mudar na tela.
+ * Parça tem um motivo para puxar assunto mesmo sem nada mudar na tela.
  * (Ainda passa pelas regras: não perturbe, intervalo, "Agora não".)
  */
 const MARCOS_MIN = [45, 90, 150, 240];
 const marcosDisparados = new Set<string>();
 
-/** Último contexto recebido (já sem a janela do próprio Buddy). */
+/** Sem mexer em nada por este tempo (e sem mídia tocando) = você saiu. */
+const AUSENTE_SEG = 5 * 60;
+/** Só dá "bem de volta" se a saída foi longa de verdade. */
+const RETORNO_MIN = 20;
+let ausenteDesde: number | null = null;
+
+/** Último contexto recebido (já sem a janela do próprio Parça). */
 let contextoAtual: Contexto | null = null;
-/** true enquanto espera o modelo: nunca fazemos duas consultas ao mesmo tempo. */
-let pensando = false;
+/**
+ * A consulta em andamento (null = nenhuma). Nunca fazemos duas ao mesmo tempo, com
+ * uma exceção: se ele estava pensando SOZINHO e você clicou, o seu clique ganha.
+ */
+let pensando: { manual: boolean } | null = null;
+/** true do primeiro balão até a última narração: fala automática não interrompe. */
+let conversando = false;
+/** Contador de conversas: evita que o fim de uma conversa antiga bagunce a nova. */
+let conversaAtual = 0;
 let timerEstavel: number | undefined;
 
+const esperar = (ms: number) => new Promise((ok) => window.setTimeout(ok, ms));
+const sortear = (opcoes: string[]) => opcoes[Math.floor(Math.random() * opcoes.length)];
+/** Tempo para ler com calma, depois que o texto terminou de ser digitado. */
+const leitura = (texto: string) => 1_300 + texto.length * 32;
+
 async function iniciar(): Promise<void> {
+  encaminharLogs("[buddy]");
   config = await carregarConfig();
   console.log("[buddy] config:", config);
+  gostos = new Gostos(await lerGostos());
+
   await aoMudarConfig((nova) => {
     config = nova;
-    console.log("[buddy] config recarregada:", nova);
+    void atualizarLed();
   });
-
   // "Não perturbe" mora no Rust (é o menu da bandeja). Lemos o estado atual e
   // escutamos as mudanças.
   aplicarNaoPerturbe(await lerNaoPerturbe());
   await aoMudarNaoPerturbe(aplicarNaoPerturbe);
 
-  // "Esquecer tudo agora", vindo da janela de Configurações.
+  // Vindos da janela de Configurações → Memória.
   await listen("esquecer-memoria", () => {
     memoria.limpar();
     marcosDisparados.clear();
     console.log("[buddy] memória apagada a pedido");
+  });
+  await listen("gostos-editados", async () => {
+    gostos = new Gostos(await lerGostos());
   });
 
   await posicionarNoCanto();
@@ -85,62 +117,86 @@ async function iniciar(): Promise<void> {
   });
 
   configurarCliqueEArraste();
+  observarContexto({ intervaloMs: () => config.leitura_contexto_seg * 1000, aoLer, aoMudar });
 
-  observarContexto({
-    intervaloMs: () => config.leitura_contexto_seg * 1000,
-    aoLer: (c) => memoria.registrarContexto(c, Date.now()),
-    aoMudar: (novo, anterior) => {
-      contextoAtual = novo;
-      console.log("[buddy] contexto mudou:", JSON.stringify(novo, null, 2));
-      // A primeira leitura (ao abrir o app) não é "mudança".
-      if (!anterior) return;
+  // Uma vez por minuto: marcos de tempo, gravar gostos novos e conferir o LED.
+  window.setInterval(() => {
+    verificarMarcos();
+    gravarGostos();
+    void atualizarLed();
+  }, 60_000);
 
-      // Janela privada (WhatsApp, banco, e-mail...): cancela qualquer fala
-      // agendada e fica quieto. Nem a música vira assunto enquanto isso.
-      if (novo.privado) {
-        window.clearTimeout(timerEstavel);
-        return;
-      }
-
-      const foco = mesmaMidia(novo, anterior) ? "janela" : "midia";
-      // Debounce: cada mudança reinicia o relógio; só pensamos quando parar de mudar.
-      window.clearTimeout(timerEstavel);
-      timerEstavel = window.setTimeout(
-        () => void conversarAutomatico(foco),
-        config.estabilizar_seg * 1000,
-      );
-    },
-  });
-
-  // Uma vez por minuto, confere se você cruzou um marco de tempo.
-  window.setInterval(verificarMarcos, 60_000);
-
-  // LED de status: confere se o Ollama está no ar agora e a cada minuto.
-  // (Custa quase nada: /api/version não carrega modelo.)
-  const checarOllama = async () => personagem.definirOffline(!(await ollamaNoAr()));
-  void checarOllama();
-  window.setInterval(() => void checarOllama(), 60_000);
+  // CSP (tauri.conf.json): se a política bloquear algo, fica registrado.
+  document.addEventListener("securitypolicyviolation", (e) =>
+    console.warn(`[buddy] CSP bloqueou ${e.violatedDirective}: ${e.blockedURI}`),
+  );
 
   if (import.meta.env.DEV) {
-    // Depuração: toda linha "[buddy] ..." do console também vai para o terminal
-    // do `npm run tauri dev` (comando log_front no Rust). Assim dá para ver o
-    // que aconteceu sem abrir o DevTools.
-    for (const nivel of ["log", "warn"] as const) {
-      const original = console[nivel].bind(console);
-      console[nivel] = (...args: unknown[]) => {
-        original(...args);
-        if (typeof args[0] === "string" && args[0].startsWith("[buddy]")) {
-          const linha = args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ");
-          void invoke("log_front", { linha }).catch(() => {});
-        }
-      };
-    }
-
     // Para depurar no console:  await buddyContexto()  ou  buddyMemoria()
     const w = window as unknown as Record<string, unknown>;
     w.buddyContexto = obterContexto;
     w.buddyMemoria = () => contextoAtual && memoria.resumo(contextoAtual, Date.now());
   }
+
+  if ((await atualizarLed()) === "sem_chave") await pedirChave();
+}
+
+async function atualizarLed() {
+  const estado = await estadoIa();
+  personagem.definirEstado(estado);
+  return estado;
+}
+
+// ---------------------------------------------------------------- percepção
+
+let ultimaLeitura = 0;
+
+/** A cada leitura (2 s): memória, tempo de música e se você está aí. */
+function aoLer(c: Contexto): void {
+  const agora = Date.now();
+  const passou = Math.min(agora - ultimaLeitura, 60_000);
+  const primeira = ultimaLeitura === 0;
+  ultimaLeitura = agora;
+  const tocando = c.midia?.tocando === true;
+  personagem.ouvindo(tocando);
+
+  // Mouse parado com vídeo rolando é você assistindo, não ausente.
+  if (c.ocioso_seg >= AUSENTE_SEG && !tocando) {
+    ausenteDesde ??= agora - c.ocioso_seg * 1000;
+    return; // o tempo longe do PC não conta como "3 h no VS Code"
+  }
+  memoria.registrarContexto(c, agora);
+  if (tocando && !primeira && !c.privado && config.aprender_gostos) gostos.ouviu(artistaDe(c.midia!), passou);
+
+  if (ausenteDesde !== null) {
+    const min = Math.round((agora - ausenteDesde) / 60_000);
+    ausenteDesde = null;
+    if (min >= RETORNO_MIN) {
+      contextoAtual = c;
+      void conversarAutomatico("retorno", min);
+    }
+  }
+}
+
+function aoMudar(novo: Contexto, anterior: Contexto | null): void {
+  contextoAtual = novo;
+  console.log("[buddy] contexto mudou:", JSON.stringify(novo));
+  // A primeira leitura (ao abrir o app) não é "mudança".
+  if (!anterior) return;
+
+  // Cada mudança reinicia o relógio; só pensamos quando parar de mudar.
+  window.clearTimeout(timerEstavel);
+  // Janela privada (WhatsApp, banco, e-mail...): fica quieto. Nem a música vira
+  // assunto enquanto isso.
+  if (novo.privado) return;
+
+  const foco = mesmaMidia(novo, anterior) ? "janela" : "midia";
+  timerEstavel = window.setTimeout(() => void conversarAutomatico(foco), config.estabilizar_seg * 1000);
+}
+
+function mesmaMidia(a: Contexto, b: Contexto): boolean {
+  const chave = (c: Contexto) => (c.midia ? `${c.midia.artista}|${c.midia.titulo}` : "");
+  return chave(a) === chave(b);
 }
 
 function verificarMarcos(): void {
@@ -165,208 +221,290 @@ function aplicarNaoPerturbe(ligado: boolean): void {
   personagem.dormir(ligado);
   if (ligado) {
     window.clearTimeout(timerEstavel);
+    conversaAtual++; // corta a conversa que estiver no meio
+    conversando = false;
     balao.esconder();
+    void visita.voltar();
   } else if (mudou) {
     personagem.humor("feliz", 1000); // acordou: pulinho
   }
   console.log(`[buddy] não perturbe: ${ligado ? "ligado" : "desligado"}`);
 }
 
-function mesmaMidia(a: Contexto, b: Contexto): boolean {
-  const chave = (c: Contexto) => (c.midia ? `${c.midia.artista}|${c.midia.titulo}` : "");
-  return chave(a) === chave(b);
+function gravarGostos(): void {
+  if (!config.aprender_gostos || !gostos.mudou) return;
+  gostos.mudou = false;
+  salvarGostos(gostos.json()).catch((erro) => console.warn("[buddy] não consegui gravar os gostos:", erro));
 }
 
-/** Fala automática: passa pelas regras ANTES de gastar uma chamada ao modelo. */
-async function conversarAutomatico(foco: "janela" | "midia" | "tempo"): Promise<void> {
+// ---------------------------------------------------------------- conversa
+
+/** Fala automática: passa pelas regras ANTES de gastar um pedido à IA. */
+async function conversarAutomatico(foco: "janela" | "midia" | "tempo" | "retorno", minAusente?: number): Promise<void> {
   const c = contextoAtual;
-  if (!c || c.privado || pensando || balao.visivel) return;
+  if (!c || c.privado || pensando || conversando || balao.visivel) return;
 
   const assunto = assuntoDe(c, foco);
-  const motivo = regras.motivoParaNaoFalar(assunto, Date.now());
+  const motivo =
+    ausenteDesde !== null ? "você não está aí"
+    : c.tela_cheia ? "tela cheia"
+    : regras.motivoParaNaoFalar(assunto, Date.now());
   if (motivo) {
     console.log(`[buddy] não vou falar sobre ${assunto}: ${motivo}`);
     return;
   }
-  await conversar(c, foco, assunto, false);
+  await conversar({ mudanca: foco, assunto, minAusente });
 }
 
-/** Clique no Buddy: ignora o intervalo mínimo (você pediu), mas não o "não perturbe". */
-async function conversarPorClique(): Promise<void> {
+/** Clique (papo) ou segurar (olha a tela): ignora o intervalo, mas não o sono. */
+async function conversarPorClique(olhar = false): Promise<void> {
   if (regras.naoPerturbe) {
-    await dizer("Tô dormindo 😴 Dois cliques em mim (ou o ícone perto do relógio) me acordam.");
+    await balao.narrar("tô dormindo 😴 dois cliques em mim me acordam", 3_500);
     return;
   }
+  if (balao.escrevendo) return;
   const c = contextoAtual;
-  if (!c || pensando) return;
-  const foco = c.midia?.tocando ? "midia" : "janela";
-  await conversar(c, "clique", assuntoDe(c, foco), true);
+  if (!c) return;
+  await conversar({ mudanca: "clique", assunto: assuntoDe(c, c.midia?.tocando ? "midia" : "janela"), olhar });
 }
 
-async function conversar(c: Contexto, mudanca: Mudanca, assunto: string, manual: boolean): Promise<void> {
-  pensando = true;
+interface Motivo {
+  mudanca: Mudanca;
+  assunto: string;
+  olhar?: boolean;
+  mensagem?: string;
+  minAusente?: number;
+}
+
+async function conversar(m: Motivo): Promise<void> {
+  const c = contextoAtual;
+  /** Você pediu (clicou, segurou ou escreveu)? Então merece resposta até para os erros. */
+  const manual = m.mudanca === "clique" || m.mudanca === "mensagem";
+  if (!c || (pensando && (pensando.manual || !manual))) return;
+
+  if (m.olhar && !config.visao_na_nuvem) {
+    await oferecerConfiguracoes("pra eu olhar tua tela, liga isso em Configurações → IA. te levo lá?");
+    return;
+  }
+
+  const eu = { manual };
+  pensando = eu;
+  const liberar = () => {
+    if (pensando === eu) pensando = null;
+  };
+  if (manual) conversaAtual++; // substitui o que estiver na tela
+  const id = conversaAtual;
   regras.registrarConsulta(Date.now());
-  personagem.humor("pensando");
+  personagem.humor(m.olhar ? "olhando" : "pensando");
+  if (manual) balao.pensando();
 
   try {
-    const tentar = async () => {
-      const bruta = await pensar(c, mudanca, memoria.resumo(c, Date.now()));
-      return bruta && filtrar(bruta, mudanca);
-    };
-    let resposta = await tentar();
-    personagem.definirOffline(false); // respondeu: está no ar
-    // No clique você está esperando uma resposta: se foi descartada pelos
-    // filtros, tentamos de novo (~2s cada) antes do "me deu um branco".
-    // Medido no caso real: ~1 em 4 respostas cai num filtro; com 3 tentativas,
-    // o "branco" fica abaixo de 2%. (Na fala automática não: ficar quieto é ótimo.)
-    for (let i = 0; manual && !resposta?.falar && i < 2; i++) resposta = await tentar();
-    if (!resposta || !resposta.falar) {
-      personagem.humor("normal");
-      if (manual) await dizer("Hmm… me deu um branco agora. Tenta de novo daqui a pouco?");
-      return;
+    let viu = false;
+    if (m.olhar) {
+      viu = await prepararVisao();
+      if (!viu && !m.mensagem) {
+        await balao.dizer("essa janela eu não consigo (ou não devo) olhar 🙈", { duracaoMs: 4_000 });
+        return;
+      }
     }
-    // Entre a pergunta e a resposta (alguns segundos) você pode ter ligado o
-    // "não perturbe". Nesse caso, a resposta é descartada.
-    if (regras.naoPerturbe) {
-      personagem.humor("normal");
+    if (m.mensagem) memoria.registrarMensagem("pessoa", m.mensagem, Date.now());
+
+    const tentar = async (comImagem: boolean): Promise<RespostaModelo | null> => {
+      const bruta = await pensar(
+        {
+          contexto: c,
+          mudanca: m.mudanca,
+          memoria: { ...memoria.resumo(c, Date.now()), min_ausente: m.minAusente },
+          gostos: config.aprender_gostos ? gostos.resumo(Date.now()) : null,
+          comImagem,
+          mensagem: m.mensagem,
+        },
+        config.personalidade,
+      );
+      if (!bruta) return null;
+      const r = filtrar(bruta, {
+        mudanca: m.mudanca,
+        midia: c.midia,
+        jaRecusou: (consulta) => memoria.jaRecusou(consulta, Date.now()),
+      });
+      if (typeof r !== "string") return r;
+      console.log(`[buddy] descartei (${r}): "${bruta.fala}"`);
+      return null;
+    };
+
+    let r = await tentar(viu);
+    // Você está esperando: se a resposta caiu num filtro, tenta mais uma vez.
+    // Na fala automática não: ficar quieto é ótimo.
+    if (manual && !r?.falar) r = await tentar(false);
+
+    // Nesses segundos você pode ter ligado o "não perturbe" ou começado outra coisa.
+    if (regras.naoPerturbe || id !== conversaAtual) return;
+    if (!r?.falar) {
+      if (manual) await balao.dizer("hmm… me deu um branco, tenta de novo?", { duracaoMs: 4_000 });
       return;
     }
     regras.registrarFala(Date.now());
-    // Não esperamos o balão fechar para liberar `pensando`.
-    void falar(resposta, assunto);
+    if (m.mensagem) memoria.registrarMensagem("parça", r.fala, Date.now());
+    liberar(); // já pensou: daqui em diante é só conversa
+    await falar(r, m.assunto, manual);
   } catch (erro) {
-    console.warn("[buddy] falha ao consultar o modelo:", erro);
-    // Só marca offline se o Ollama realmente não responde (o erro pode ter sido
-    // outro, como modelo não baixado).
-    personagem.definirOffline(!(await ollamaNoAr()));
-    personagem.humor("normal");
-    // Só incomoda o usuário com erro se ELE pediu (clique).
-    if (manual) await dizer("Não consegui falar com o Ollama. Ele está aberto?");
+    console.warn("[buddy] falha ao consultar a IA:", erro);
+    if (manual) await explicarErro(String(erro)); // sozinho, ele só fica quieto
   } finally {
-    pensando = false;
-  }
-}
-
-/**
- * Correções que o CÓDIGO faz na resposta do modelo (já validada pelo zod),
- * para coisas que vimos o modelo errar mesmo com o prompt pedindo o contrário.
- */
-function filtrar(r: RespostaModelo, mudanca: Mudanca): RespostaModelo | null {
-  if (!r.falar) return r;
-
-  // O qwen (modelo chinês) às vezes "escorrega" para o chinês no meio da frase.
-  // Qualquer caractere de escrita asiática → descarta.
-  if (/[぀-ヿ㐀-鿿가-힯]/.test(r.fala)) {
-    console.log(`[buddy] descartei fala em outro idioma: "${r.fala}"`);
-    return null;
-  }
-
-  if (!r.acao) {
-    // Bug visto na prática: "Quer ouvir algo do mesmo estilo?" SEM ação, então o
-    // balão mostrava uma pergunta com só um botão "Ok". Oferta sem ação = descarta.
-    if (/\bquer (ouvir|escutar|conhecer|ver|explorar|descobrir|testar|que eu|saber|assistir|curtir|conferir|dar uma)\b/i.test(r.fala)) {
-      console.log(`[buddy] descartei oferta sem ação: "${r.fala}"`);
-      return null;
-    }
-    return r;
-  }
-
-  // Marco de tempo é para comentar/sugerir pausa. O modelo inventava buscas
-  // como "pausa para café", então nesse caso a fala fica, mas sem ação.
-  if (mudanca === "tempo") return { ...r, acao: null };
-
-  // Sugestão do MESMO artista que está tocando: o prompt pede um diferente, mas
-  // o modelo nem sempre percebe (bug real: no YouTube o "artista" do Windows é o
-  // CANAL, e o artista de verdade estava no título: "MADEON - electric cleaners mix").
-  if (mesmoArtistaTocando(r.acao.consulta)) {
-    console.log(`[buddy] descartei sugestão do mesmo artista: "${r.acao.consulta}"`);
-    return null;
-  }
-
-  // Sugestão de algo que você recusou/ignorou há pouco: descarta tudo.
-  // (Só tirar a ação deixaria uma pergunta "Quer ouvir X?" sem botões.)
-  if (memoria.jaRecusou(r.acao.consulta, Date.now())) {
-    console.log(`[buddy] descartei sugestão repetida: "${r.acao.consulta}"`);
-    return null;
-  }
-  return r;
-}
-
-/**
- * A sugestão é do artista que já está tocando? Olha o campo "artista" E o
- * começo do título (antes de " - " ou " | "), que é onde o YouTube costuma
- * colocar o artista. Compara só nomes (ignora "mix", "live", "set"...).
- */
-function mesmoArtistaTocando(consulta: string): boolean {
-  const m = contextoAtual?.midia;
-  if (!m) return false;
-  const nomes = [m.artista, m.titulo.split(/s[-–—|]s/)[0]];
-  const nova = termos(consulta);
-  return nomes.some((n) => [...termos(n)].some((t) => nova.has(t)));
-}
-
-function dizer(texto: string) {
-  return balao.dizer(texto, { duracaoMs: Math.min(config.balao_seg, 8) * 1000 });
-}
-
-/** Contador de conversas: evita que o fim de uma conversa antiga bagunce a nova. */
-let conversaAtual = 0;
-
-/**
- * O fluxo de permissão. A ação SÓ roda se a resposta for exatamente "sim",
- * que só existe quando você clica no botão. A ação executada é a MESMA que
- * foi mostrada no balão (fica guardada nesta função, não é pedida de novo ao modelo).
- */
-async function falar(r: RespostaModelo, assunto: string): Promise<void> {
-  const id = ++conversaAtual;
-  personagem.humor("falando");
-  const duracaoMs = config.balao_seg * 1000;
-  const idFala = memoria.registrarFala(r.fala, Date.now(), r.acao?.consulta);
-
-  if (!r.acao) {
-    await balao.dizer(r.fala, { duracaoMs });
-    if (id === conversaAtual) personagem.humor("normal");
-    return;
-  }
-
-  const acao = r.acao;
-  // Se tem música tocando, o "Sim" também pausa (como no vídeo que inspirou o Buddy).
-  // O balão AVISA antes: seu "Sim" vale para exatamente o que está escrito.
-  const pausar = contextoAtual?.midia?.tocando === true;
-  // O detalhe diz EXATAMENTE o que o "Sim" vai fazer (depende da config).
-  const oQue =
-    config.destino_sugestoes === "youtube_tocar"
-      ? `▶ toco "${acao.consulta}" no YouTube`
-      : config.destino_sugestoes === "youtube_busca"
-        ? `🔎 busco "${acao.consulta}" no YouTube`
-        : `🔎 busco "${acao.consulta}"`;
-  const detalhe = pausar ? `⏸ pauso a música · ${oQue}` : oQue;
-  const resposta = await balao.perguntar(r.fala, { detalhe, duracaoMs });
-  console.log("[buddy] resposta do usuário:", resposta, acao);
-  if (id !== conversaAtual) return; // foi substituída por outra conversa
-
-  // A memória lembra sua reação: o modelo vê isso na próxima vez, e o filtro
-  // `jaRecusou` impede repetir o que você recusou ou deixou passar.
-  memoria.registrarReacao(idFala, resposta === "sim" ? "aceitou" : resposta === "nao" ? "recusou" : "ignorou");
-
-  if (resposta === "sim") {
-    try {
-      await executarAcao(acao, pausar);
-      personagem.humor("feliz", 1200);
-    } catch (erro) {
-      console.warn("[buddy] ação falhou:", erro);
+    liberar();
+    // Se ninguém tomou o lugar desta conversa, arruma a casa.
+    if (id === conversaAtual) {
+      balao.esconder();
       personagem.humor("normal");
-      await dizer("Ops, não consegui abrir o navegador.");
     }
-  } else if (resposta === "nao") {
-    // Respeita o "Agora não": este assunto fica bloqueado por um bom tempo.
-    regras.registrarRecusa(assunto, Date.now());
-    console.log(`[buddy] ok, sem falar de ${assunto} por ${config.silencio_apos_recusa_min} min`);
-    personagem.humor("triste", 2500);
-  } else {
-    personagem.humor("normal");
+    void atualizarLed();
   }
 }
+
+async function explicarErro(erro: string): Promise<void> {
+  if (erro.includes("sem_chave")) return pedirChave();
+  personagem.humor("triste");
+  await balao.dizer(
+    erro.includes("limite")
+      ? "gastei minha cota grátis por agora 😅 me chama daqui a um minutinho"
+      : "não consegui falar com a IA agora… tua internet tá ok?",
+    { duracaoMs: 5_000 },
+  );
+}
+
+function pedirChave(): Promise<void> {
+  return oferecerConfiguracoes("pra eu pensar, preciso de uma chave de IA (é grátis). te mostro onde coloca?");
+}
+
+async function oferecerConfiguracoes(texto: string): Promise<void> {
+  const r = await balao.perguntar(texto, { detalhe: "⚙ abro as Configurações", duracaoMs: 15_000 });
+  if (r === "sim") await invoke("mostrar_configuracoes");
+}
+
+// Narrações fixas: aparecem NA HORA do "sim", sem esperar a IA.
+const NARRA_PAUSANDO = ["beleza, um segundo, deixa eu pausar isso", "fechou! só vou pausar aqui", "boa, pausando rapidinho"];
+const NARRA_ABRINDO = ["bora!", "fechou, já abro", "beleza, um segundo"];
+const NARRA_DEPOIS = ["olha esse, acho que vai curtir", "confia, esse é bom", "pronto, aproveita 🎧"];
+
+/**
+ * A conversa em si. A ação SÓ roda se a resposta for exatamente "sim", que só
+ * existe quando você clica no botão. E a ação executada é a MESMA que estava
+ * escrita no balão (fica guardada aqui, não é pedida de novo ao modelo).
+ */
+async function falar(r: RespostaModelo, assunto: string, manual: boolean): Promise<void> {
+  const id = ++conversaAtual;
+  const acabou = () => id !== conversaAtual;
+  conversando = true;
+  const oferta = r.acao?.tipo === "abrir_busca" ? r.acao.consulta : undefined;
+  const idFala = memoria.registrarFala(r.pergunta ? `${r.fala} · ${r.pergunta}` : r.fala, Date.now(), oferta);
+  const anotou = r.lembrar && config.aprender_gostos;
+  if (anotou) {
+    gostos.lembrar(r.lembrar);
+    gravarGostos();
+  }
+
+  try {
+    personagem.humor("falando");
+    // Começa a achar o vídeo já, enquanto ele anda e comenta: na hora da
+    // pergunta o título costuma estar pronto e ninguém espera nada.
+    const procura = r.acao ? prepararAcao(r.acao) : null;
+    if (!manual && config.perto_do_mouse) await visita.ir();
+    if (acabou()) return;
+
+    if (!procura) {
+      const duracaoMs = Math.max(config.balao_seg * 1000, leitura(r.fala));
+      const fim = await balao.dizer(r.fala, { duracaoMs, detalhe: anotou ? `📝 anotei: ${r.lembrar}` : undefined });
+      if (!acabou() && typeof fim === "object") await responder(fim, assunto);
+      return;
+    }
+
+    // Duas batidas, como gente: primeiro comenta, depois oferece.
+    await balao.narrar(r.fala, leitura(r.fala));
+    const { acao, oQue } = await procura;
+    if (acabou()) return;
+
+    // Abrir vídeo com música tocando = dois sons juntos, então o "sim" pausa antes.
+    // O balão AVISA: seu "sim" vale para exatamente o que está escrito.
+    const abre = acao.tipo === "abrir_video" || acao.tipo === "abrir_busca";
+    const pausar = abre && contextoAtual?.midia?.tocando === true;
+    const resposta = await balao.perguntar(r.pergunta, {
+      detalhe: pausar ? `⏸ pauso isso e ${oQue}` : oQue,
+      duracaoMs: config.balao_seg * 1000,
+    });
+    console.log("[buddy] sua resposta:", resposta, acao);
+
+    const reacao = resposta === "sim" ? "aceitou" : resposta === "nao" ? "recusou" : resposta === "timeout" ? "ignorou" : "so_falou";
+    memoria.registrarReacao(idFala, reacao);
+    if (oferta && config.aprender_gostos && (resposta === "sim" || resposta === "nao")) {
+      gostos.reagiu(oferta, resposta === "sim", Date.now());
+      gravarGostos();
+    }
+    if (acabou()) return;
+
+    if (typeof resposta === "object") {
+      await responder(resposta, assunto);
+    } else if (resposta === "sim") {
+      personagem.humor("falando");
+      if (abre) void balao.narrar(sortear(pausar ? NARRA_PAUSANDO : NARRA_ABRINDO), 4_000);
+      try {
+        await executarAcao(acao, pausar);
+      } catch (erro) {
+        console.warn("[buddy] ação falhou:", erro);
+        personagem.humor("triste");
+        await balao.dizer("ops, não consegui fazer isso 😕", { duracaoMs: 4_000 });
+        return;
+      }
+      personagem.humor("feliz", 1_200);
+      if (!abre) return;
+      await esperar(2_800); // o navegador abre e o vídeo aparece
+      if (!acabou()) await balao.narrar(r.depois || sortear(NARRA_DEPOIS), 3_500);
+    } else if (resposta === "nao") {
+      // Respeita o "Agora não": este assunto fica bloqueado por um bom tempo.
+      regras.registrarRecusa(assunto, Date.now());
+      personagem.humor("triste");
+      await balao.narrar("de boa 👍", 1_200);
+    }
+  } finally {
+    if (!acabou()) {
+      conversando = false;
+      personagem.humor("normal");
+      void visita.voltar();
+    }
+  }
+}
+
+/** Você escreveu de volta: continua a conversa, de onde ele estiver. */
+function responder(r: { disse: string; olhar: boolean }, assunto: string): Promise<void> {
+  return conversar({ mudanca: "mensagem", assunto, mensagem: r.disse, olhar: r.olhar });
+}
+
+/** Do pedido do modelo para a ação concreta, com o texto exato que vai no balão. */
+async function prepararAcao(pedida: NonNullable<RespostaModelo["acao"]>): Promise<{ acao: Acao; oQue: string }> {
+  switch (pedida.tipo) {
+    case "pausar_midia":
+      return { acao: pedida, oQue: "⏸ pauso o que está tocando" };
+    case "continuar_midia":
+      return { acao: pedida, oQue: "▶ volto a tocar" };
+    case "proxima_faixa":
+      return { acao: pedida, oQue: "⏭ pulo para a próxima" };
+    case "abrir_busca": {
+      if (config.destino_sugestoes === "youtube_tocar") {
+        const video = await procurarVideo(pedida.consulta);
+        if (video) {
+          const titulo = video.titulo.length > 60 ? `${video.titulo.slice(0, 59)}…` : video.titulo;
+          return {
+            acao: { tipo: "abrir_video", id: video.id },
+            oQue: `▶ abro "${titulo}"${video.duracao ? ` (${video.duracao})` : ""}`,
+          };
+        }
+      }
+      const onde = config.destino_sugestoes === "web" ? "" : " no YouTube";
+      return { acao: pedida, oQue: `🔎 busco "${pedida.consulta}"${onde}` };
+    }
+  }
+}
+
+// ---------------------------------------------------------------- gestos
 
 /**
  * Clique e arraste no mesmo elemento: se o mouse andar mais de 4px com o botão
@@ -374,18 +512,42 @@ async function falar(r: RespostaModelo, assunto: string): Promise<void> {
  */
 function configurarCliqueEArraste(): void {
   const LIMIAR = 4;
+  /** Segurar parado por este tempo = "olha minha tela". */
+  const SEGURAR_MS = 700;
+  /**
+   * Enquanto segura, a mão treme: com 4 px, uma tremidinha virava "arrastar" e
+   * cancelava o "olhar" (achado nos logs: o gesto nunca chegava a disparar).
+   * Durante a espera do "segurar" toleramos 10 px; depois, arrasto normal.
+   */
+  const LIMIAR_SEGURANDO = 10;
   let inicio: { x: number; y: number } | null = null;
+  let timerSegurar: number | undefined;
 
   personagem.el.addEventListener("mousedown", (e) => {
-    if (e.button === 0) inicio = { x: e.screenX, y: e.screenY };
+    if (e.button !== 0) return;
+    inicio = { x: e.screenX, y: e.screenY };
+    // Se ficar parado segurando, é o gesto de "olhar a tela". Mexer o mouse
+    // (arrastar) ou soltar antes cancela.
+    window.clearTimeout(timerSegurar);
+    timerSegurar = window.setTimeout(() => {
+      timerSegurar = undefined;
+      inicio = null; // o mouseup que vier depois não conta como clique
+      console.log("[buddy] gesto: segurou → olhar a tela");
+      void conversarPorClique(true);
+    }, SEGURAR_MS);
   });
 
   window.addEventListener("mousemove", (e) => {
     if (!inicio) return;
-    if (Math.hypot(e.screenX - inicio.x, e.screenY - inicio.y) > LIMIAR) {
+    const limiar = timerSegurar !== undefined ? LIMIAR_SEGURANDO : LIMIAR;
+    if (Math.hypot(e.screenX - inicio.x, e.screenY - inicio.y) > limiar) {
       inicio = null;
+      window.clearTimeout(timerSegurar);
+      timerSegurar = undefined;
+      console.log("[buddy] gesto: arrastar");
       // Entrega o arraste para o Windows. Depois disso a página não recebe o
       // mouseup (o sistema "engole"), por isso zeramos `inicio` antes.
+      visita.ficarAqui(); // onde você soltar passa a ser o lugar dele
       void getCurrentWindow().startDragging();
     }
   });
@@ -397,6 +559,8 @@ function configurarCliqueEArraste(): void {
   let timerClique: number | undefined;
 
   window.addEventListener("mouseup", () => {
+    window.clearTimeout(timerSegurar);
+    timerSegurar = undefined;
     if (!inicio) return;
     inicio = null;
 

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Buddy</title>
+    <title>Parça</title>
     <link rel="stylesheet" href="/src/styles.css" />
     <script type="module" src="/src/main.ts"></script>
   </head>
@@ -21,12 +21,22 @@
         <div class="balao-botoes">
           <button id="btn-sim" class="btn btn-sim" type="button">Sim</button>
           <button id="btn-nao" class="btn btn-nao" type="button">Agora não</button>
+          <button id="btn-responder" class="btn btn-icone" type="button" title="Responder" aria-label="Responder">
+            <svg viewBox="0 0 24 24" width="14" height="14"><path d="M4 5h16v11H10l-5 4v-4H4Z" /></svg>
+          </button>
         </div>
+        <!-- Conversa por texto. O olho manda junto um print da janela em que você está. -->
+        <form id="balao-form" class="balao-form" hidden>
+          <input id="balao-campo" maxlength="300" autocomplete="off" spellcheck="false" placeholder="fala comigo…" aria-label="Mensagem para o Parça" />
+          <button id="btn-olhar" class="btn btn-icone" type="button" aria-pressed="false" title="Olhar minha tela junto" aria-label="Olhar minha tela junto">
+            <svg viewBox="0 0 24 24" width="14" height="14"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z" /><circle cx="12" cy="12" r="2.6" /></svg>
+          </button>
+        </form>
         <!-- Barrinha que mostra quanto tempo falta para o balão sumir sozinho -->
         <div class="balao-tempo"><span id="balao-barra"></span></div>
       </section>
 
-      <div id="buddy" class="buddy" title="Clique para falar comigo · dois cliques para eu dormir · arraste para mover">
+      <div id="buddy" class="buddy" title="Parça">
         <!-- Sombra e flutuação ficam em <div>s (HTML) e não dentro do SVG: a GPU
              anima divs sem redesenhar nada. Ver comentário no styles.css. -->
         <div class="buddy-sombra"></div>
@@ -83,8 +93,15 @@
           <!-- Boca extra (só no triste, junto com o rosto normal) -->
           <path class="boca boca-triste" d="M42 61 Q47 56 52 61" fill="none" stroke="#171717" stroke-width="2" stroke-linecap="round" />
 
+          <!-- Fones de ouvido (.ouvindo): aparecem enquanto toca música -->
+          <g class="fones">
+            <path d="M12 47 C10 1 84 1 82 47" fill="none" stroke="#2b2b2b" stroke-width="4" stroke-linecap="round" />
+            <rect x="7" y="41" width="10" height="19" rx="5" fill="#FF7849" />
+            <rect x="77" y="41" width="10" height="19" rx="5" fill="#FF7849" />
+          </g>
+
           <!-- LED de status: laranja = ok; pulsando = pensando;
-               vermelho = Ollama fora do ar; apagado = dormindo -->
+               vermelho = a IA não responde; apagado = dormindo -->
           <circle class="status" cx="69" cy="61" r="2.5" />
         </svg>
         </div>

@@ -3,7 +3,7 @@
  * Toda a animação em si está no styles.css; aqui só ligamos/desligamos classes.
  */
 
-export type Humor = "normal" | "pensando" | "falando" | "feliz" | "triste";
+export type Humor = "normal" | "pensando" | "falando" | "feliz" | "triste" | "olhando";
 
 /** Quanto a pupila pode se deslocar do centro do olho, em unidades do SVG. */
 const ALCANCE_PUPILA = 3;
@@ -55,7 +55,7 @@ export class Personagem {
    * Ex.: humor("feliz", 1200) dá um pulinho e volta ao normal.
    */
   humor(novo: Humor, duracaoMs?: number): void {
-    this.el.classList.remove("pensando", "falando", "feliz", "triste");
+    this.el.classList.remove("pensando", "falando", "feliz", "triste", "olhando");
     if (novo !== "normal") this.el.classList.add(novo);
 
     window.clearTimeout(this.timerHumor);
@@ -69,13 +69,19 @@ export class Personagem {
     this.el.classList.toggle("dormindo", ligado);
   }
 
-  /** LED vermelho quando o Ollama não responde. A dica do mouse explica o porquê. */
-  definirOffline(offline: boolean): void {
-    if (this.el.classList.contains("offline") === offline) return;
-    this.el.classList.toggle("offline", offline);
-    this.el.title = offline
-      ? "Não consigo falar com o Ollama. Ele está aberto?"
-      : "Clique para falar comigo · dois cliques para eu dormir · arraste para mover";
+  /** Fones de ouvido enquanto toca música. Parado, então não custa nada de GPU. */
+  ouvindo(ligado: boolean): void {
+    this.el.classList.toggle("ouvindo", ligado);
+  }
+
+  /** LED vermelho quando a IA não responde. A dica do mouse explica o porquê. */
+  definirEstado(estado: "ok" | "sem_chave" | "falhou"): void {
+    this.el.classList.toggle("offline", estado !== "ok");
+    this.el.title = {
+      ok: "Clique: papo · segure: eu olho a tela · dois cliques: eu durmo · arraste: me muda de lugar",
+      sem_chave: "Preciso de uma chave de API grátis. Clique em mim que eu te mostro onde",
+      falhou: "Não consegui falar com a IA na última vez. Clique para tentar de novo",
+    }[estado];
   }
 
   /**

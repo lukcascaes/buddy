@@ -8,9 +8,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+export type Provedor = "groq" | "gemini";
+
 export interface Config {
-  ollama_url: string;
-  modelo: string;
+  /** Quem responde primeiro; o outro cobre. */
+  provedor: Provedor;
+  modelo_groq: string;
+  modelo_gemini: string;
+  /** Pode olhar a tela (print) quando você pede. */
+  visao_na_nuvem: boolean;
+  personalidade: "amigo" | "zoeiro" | "calmo";
+  perto_do_mouse: boolean;
+  aprender_gostos: boolean;
   buscador: string;
   /** O que o "Sim" faz com a sugestão. */
   destino_sugestoes: "youtube_tocar" | "youtube_busca" | "web";
@@ -65,17 +74,72 @@ export function abrirArquivoConfig(): Promise<void> {
   return invoke("abrir_arquivo_config");
 }
 
-/** Modelos baixados no Ollama. Lança erro se o Ollama estiver fora do ar. */
-export function listarModelos(): Promise<string[]> {
-  return invoke<string[]>("listar_modelos");
-}
-
 export interface ListasFixas {
   apps: string[];
   titulos: string[];
 }
 
-/** O que o Buddy ignora SEMPRE (embutido no Rust, só leitura). */
+/** O que o Parça ignora SEMPRE (embutido no Rust, só leitura). */
 export function listasPrivacidade(): Promise<ListasFixas> {
   return invoke<ListasFixas>("listas_privacidade");
+}
+
+// ---- IA na nuvem ----
+
+/** Guarda a chave no cofre do Windows. A chave nunca volta para o front. */
+export function salvarChave(provedor: Provedor, chave: string): Promise<void> {
+  return invoke("salvar_chave", { provedor, chave });
+}
+
+export function apagarChave(provedor: Provedor): Promise<void> {
+  return invoke("apagar_chave", { provedor });
+}
+
+/** Só SE existe chave para cada provedor (nunca o valor). */
+export function chavesConfiguradas(): Promise<{ groq: boolean; gemini: boolean }> {
+  return invoke("chaves_configuradas");
+}
+
+export function listarModelosNuvem(provedor: Provedor): Promise<string[]> {
+  return invoke<string[]>("listar_modelos_nuvem", { provedor });
+}
+
+export interface Limites {
+  pedidos_restantes: number | null;
+  pedidos_limite: number | null;
+  tokens_restantes: number | null;
+  tokens_limite: number | null;
+  renova_pedidos: string | null;
+  renova_tokens: string | null;
+}
+export interface UsoProvedor {
+  dia: string;
+  pedidos: number;
+  tokens_entrada: number;
+  tokens_saida: number;
+  limites_atingidos: number;
+  limites: Limites | null;
+}
+
+/** Uso de hoje (contado pelo Parça) e o último limite informado (só o Groq informa). */
+export function usoNuvem(): Promise<{ groq: UsoProvedor; gemini: UsoProvedor }> {
+  return invoke("uso_nuvem");
+}
+
+// ---- Gostos (gostos.json) e início com o Windows ----
+
+export function lerGostos(): Promise<string> {
+  return invoke<string>("ler_gostos");
+}
+
+export function salvarGostos(json: string): Promise<void> {
+  return invoke("salvar_gostos", { json });
+}
+
+export function iniciaComWindows(): Promise<boolean> {
+  return invoke<boolean>("inicia_com_windows");
+}
+
+export function definirInicioComWindows(ligado: boolean): Promise<void> {
+  return invoke("definir_inicio_com_windows", { ligado });
 }

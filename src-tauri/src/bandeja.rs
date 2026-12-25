@@ -4,7 +4,7 @@
 //!   Sair
 //!
 //! O "Não perturbe" mora aqui no Rust (um AtomicBool) porque o menu é do Rust.
-//! Ele pode mudar de dois jeitos: pelo menu ou pelo duplo clique no Buddy
+//! Ele pode mudar de dois jeitos: pelo menu ou pelo duplo clique no Parça
 //! (comando `set_nao_perturbe`). Os dois passam por `aplicar`, que atualiza o
 //! menu e avisa o front com o evento "nao-perturbe". Uma fonte de verdade só.
 
@@ -40,7 +40,7 @@ pub fn criar(app: &AppHandle) -> tauri::Result<()> {
 
     app.manage(ItemNaoPerturbe(nao_perturbe.clone()));
 
-    let mut construtor = TrayIconBuilder::with_id("buddy").tooltip("Buddy").menu(&menu);
+    let mut construtor = TrayIconBuilder::with_id("buddy").tooltip("Parça").menu(&menu);
     if let Some(icone) = app.default_window_icon() {
         construtor = construtor.icon(icone.clone());
     }
@@ -78,10 +78,17 @@ pub fn get_nao_perturbe() -> bool {
     NAO_PERTURBE.load(Ordering::Relaxed)
 }
 
-/// Chamado pelo duplo clique no Buddy.
+/// Chamado pelo duplo clique no Parça.
 #[tauri::command]
 pub fn set_nao_perturbe(app: AppHandle, ligado: bool) {
     aplicar(&app, ligado);
+}
+
+/// Para o balão "preciso de uma chave" levar direto às Configurações.
+/// `async` de propósito: criar janela num comando síncrono trava no Windows.
+#[tauri::command]
+pub async fn mostrar_configuracoes(app: AppHandle) {
+    abrir_configuracoes(&app);
 }
 
 /// Abre a janela de Configurações (ou traz para frente, se já estiver aberta).
@@ -98,8 +105,8 @@ fn abrir_configuracoes(app: &AppHandle) {
         return;
     }
     let resultado = WebviewWindowBuilder::new(app, "config", WebviewUrl::App("config.html".into()))
-        .title("Buddy · Configurações")
-        .inner_size(440.0, 640.0)
+        .title("Parça · Configurações")
+        .inner_size(440.0, 680.0)
         .resizable(false)
         .maximizable(false)
         .center()

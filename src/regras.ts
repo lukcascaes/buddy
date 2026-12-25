@@ -3,7 +3,7 @@
  *
  * Isto fica no código, e não no modelo, de propósito:
  * - é previsível e testável (o modelo é aleatório);
- * - economiza CPU/GPU: se a regra diz "não", o modelo nem é chamado;
+ * - economiza a cota grátis: se a regra diz "não", o modelo nem é chamado;
  * - um título de janela malicioso não consegue convencer uma regra em TypeScript.
  *
  * A classe não sabe nada de Tauri, DOM ou modelo: recebe o horário atual como
@@ -22,7 +22,7 @@ export interface ConfigRegras {
 /**
  * Mínimo entre CONSULTAS ao modelo, mesmo quando ele decide não falar.
  * Sem isso, trocar de janela a cada 5s faria o modelo rodar a cada 5s.
- * (Fixo, não está na config: é proteção de desempenho, não preferência.)
+ * (Fixo, não está na config: é proteção da cota grátis, não preferência.)
  */
 export const MIN_ENTRE_CONSULTAS_MS = 30_000;
 
@@ -43,7 +43,7 @@ export class Regras {
 
   /**
    * Devolve `null` se PODE consultar o modelo, ou o motivo de não poder.
-   * Só vale para falas automáticas. Clique no Buddy não passa por aqui.
+   * Só vale para falas automáticas. Clique no Parça não passa por aqui.
    */
   motivoParaNaoFalar(assunto: string, agora: number): string | null {
     const cfg = this.config();
@@ -83,7 +83,8 @@ export class Regras {
  * - Janela: o PROGRAMA (recusou comentário no VS Code? Fica quieto no VS Code
  *   inteiro, não só naquele arquivo).
  */
-export function assuntoDe(c: Contexto, foco: "janela" | "midia" | "tempo"): string {
+export function assuntoDe(c: Contexto, foco: "janela" | "midia" | "tempo" | "retorno"): string {
+  if (foco === "retorno") return "retorno";
   // Marco de tempo tem assunto próprio: recusar "pausa?" no VS Code não deve
   // impedir comentários sobre o VS Code, e vice-versa.
   if (foco === "tempo" && c.janela) return `tempo:${c.janela.processo.toLowerCase()}`;

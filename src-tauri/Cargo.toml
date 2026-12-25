@@ -1,7 +1,7 @@
 # Cargo.toml é o "package.json" do Rust: nome do projeto e dependências (crates).
 [package]
 name = "buddy"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 # Dependências usadas só na hora de compilar (o build.rs usa esta).
@@ -14,7 +14,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 # serde = biblioteca padrão do Rust para converter structs <-> JSON/TOML.
 serde = { version = "1", features = ["derive"] }
 # "preserve_order": mantém as chaves do JSON na ordem original. SEM isso, o
-# esquema da resposta ia ao Ollama em ordem alfabética ("acao" antes de "fala"),
+# esquema da resposta ia ao modelo em ordem alfabética ("acao" antes de "fala"),
 # o modelo decidia "sem ação" ANTES de escrever a fala, e depois escrevia uma
 # oferta ("Quer ouvir X?") sem botões, que o filtro descartava. Era o
 # "me deu um branco". Achado lendo os logs do app de verdade.
@@ -24,8 +24,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 #   Win32_UI_WindowsAndMessaging → GetForegroundWindow / GetWindowTextW (janela ativa)
 #   Win32_System_Threading       → OpenProcess (descobrir o .exe dono da janela)
 #   Media_Control + Foundation   → GSMTC, o "Tocando agora" do Windows (WinRT)
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Media_Control", "Foundation"] }
-# reqwest = cliente HTTP: Ollama (http://localhost) e a busca no YouTube (https).
+#   Win32_Graphics_Gdi + Win32_Storage_Xps → print da janela ativa (visão)
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Media_Control", "Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_UI_HiDpi", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_Security", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Foundation_Collections"] }
+# reqwest = cliente HTTP: Gemini, Groq e a busca no YouTube (tudo https).
 # "native-tls" = HTTPS usando o TLS do próprio Windows (Schannel): não precisa
 # compilar uma biblioteca de criptografia inteira, o build continua leve.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls"] }
@@ -35,6 +36,14 @@ url = "2.5.9"
 open = "5"
 # toml = lê o arquivo de configuração (formato TOML aceita comentários, JSON não).
 toml = "1.2.3"
+# image = reduz e comprime o print da janela (só JPEG, sem os outros formatos).
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+# base64 = a API recebe imagens como texto base64.
+base64 = "0.23.1"
+# tokio = já vem dentro do Tauri; aqui só para "quem responder primeiro" (select!).
+tokio = { version = "1", features = ["macros", "time"] }
+# keyring = cofre de senhas do Windows (guarda as chaves de API).
+keyring = { version = "3", features = ["windows-native"] }
 
 # No modo release, deixa o executável menor e mais rápido.
 [profile.release]

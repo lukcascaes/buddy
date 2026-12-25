@@ -1,4 +1,4 @@
-//! Ações que o Buddy pode executar: uma ALLOWLIST FECHADA.
+//! Ações que o Parça pode executar: uma ALLOWLIST FECHADA.
 //!
 //! Por que validar aqui de novo, se o TypeScript já valida com zod?
 //! Defesa em profundidade: se um dia houver um bug no front (ou alguém injetar
@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::config::EstadoConfig;
+use crate::contexto::Controle;
 
 /// `#[serde(tag = "tipo")]` faz o JSON `{ "tipo": "abrir_busca", "consulta": "..." }`
 /// virar `Acao::AbrirBusca { consulta }`. Qualquer outro "tipo" falha ao
@@ -20,15 +21,33 @@ use crate::config::EstadoConfig;
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum Acao {
     AbrirBusca { consulta: String },
+    /// O vídeo que apareceu no balão. O id só vale se foi o PRÓPRIO Rust que o
+    /// achou (ver PROPOSTOS): nem o front consegue abrir um vídeo inventado.
+    AbrirVideo { id: String },
+    PausarMidia,
+    ContinuarMidia,
+    ProximaFaixa,
 }
 
 const MAX_CONSULTA: usize = 100;
 
-/// Vídeos que o Buddy abriu por último. Bug real: ele sugeriu Madeon, abriu um
+/// Vídeos que o Parça abriu por último. Bug real: ele sugeriu Madeon, abriu um
 /// set do Madeon; depois sugeriu Madeon de novo, e o 1º resultado era O MESMO
 /// vídeo que já estava tocando. Agora esses são pulados.
 static ABERTOS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 const MAX_ABERTOS: usize = 30;
+
+/// Vídeos que `procurar_video` achou nesta sessão: os únicos que dá para abrir.
+static PROPOSTOS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+fn guardar(lista: &Mutex<VecDeque<String>>, id: &str) {
+    if let Ok(mut l) = lista.lock() {
+        l.push_back(id.to_string());
+        if l.len() > MAX_ABERTOS {
+            l.pop_front();
+        }
+    }
+}
 
 /// Comando chamado pelo front SOMENTE depois do clique em "Sim".
 ///
@@ -37,7 +56,7 @@ const MAX_ABERTOS: usize = 30;
 /// "⏸ pauso a música", então o seu "Sim" cobre exatamente isso.
 ///
 /// É `async` porque pausar e achar o vídeo esperam respostas (do Windows e do
-/// YouTube); rodando na thread da janela, isso travaria o Buddy.
+/// YouTube); rodando na thread da janela, isso travaria o Parça.
 #[tauri::command]
 pub async fn executar_acao(
     estado: tauri::State<'_, EstadoConfig>,
@@ -49,36 +68,57 @@ pub async fn executar_acao(
 
     if pausar {
         // Se não conseguir pausar, seguimos mesmo assim (só registra).
-        match tauri::async_runtime::spawn_blocking(crate::contexto::pausar_midia).await {
-            Ok(Ok(pausou)) => println!("[buddy] pausar mídia: {pausou}"),
-            outro => eprintln!("[buddy] não consegui pausar a mídia: {outro:?}"),
+        match controlar(Controle::Pausar).await {
+            Ok(pausou) => println!("[buddy] pausar mídia: {pausou}"),
+            Err(e) => eprintln!("[buddy] não consegui pausar a mídia: {e}"),
         }
     }
 
-    match acao {
+    let url = match acao {
+        Acao::PausarMidia => return exigir(controlar(Controle::Pausar).await?),
+        Acao::ContinuarMidia => return exigir(controlar(Controle::Continuar).await?),
+        Acao::ProximaFaixa => return exigir(controlar(Controle::Proxima).await?),
+        Acao::AbrirVideo { id } => {
+            if !PROPOSTOS.lock().is_ok_and(|p| p.contains(&id)) {
+                return Err("esse vídeo não foi proposto pelo Parça".into());
+            }
+            guardar(&ABERTOS, &id);
+            format!("https://www.youtube.com/watch?v={id}")
+        }
         Acao::AbrirBusca { consulta } => {
             let consulta = limpar_consulta(&consulta)?;
-            let url = match cfg.destino_sugestoes.as_str() {
-                "youtube_tocar" => match primeiro_video(&consulta, titulo_tocando().await).await {
-                    Some(id) => format!("https://www.youtube.com/watch?v={id}"),
-                    // Plano B: o YouTube mudou a página, ou não achou nada.
-                    None => url_busca_youtube(&consulta)?,
-                },
-                "youtube_busca" => url_busca_youtube(&consulta)?,
-                _ => url_busca_web(&cfg.buscador, &consulta)?,
-            };
-            if let Some(id) = url.strip_prefix("https://www.youtube.com/watch?v=") {
-                if let Ok(mut abertos) = ABERTOS.lock() {
-                    abertos.push_back(id.to_string());
-                    if abertos.len() > MAX_ABERTOS {
-                        abertos.pop_front();
-                    }
-                }
+            match cfg.destino_sugestoes.as_str() {
+                "web" => url_busca_web(&cfg.buscador, &consulta)?,
+                _ => url_busca_youtube(&consulta)?,
             }
-            println!("[buddy] abrindo: {url}");
-            open::that_detached(&url).map_err(|e| format!("não consegui abrir o navegador: {e}"))
         }
+    };
+    println!("[buddy] abrindo: {url}");
+    open::that_detached(&url).map_err(|e| format!("não consegui abrir o navegador: {e}"))
+}
+
+async fn controlar(c: Controle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::contexto::controlar_midia(c))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+fn exigir(funcionou: bool) -> Result<(), String> {
+    funcionou.then_some(()).ok_or_else(|| "o player não aceitou o comando".into())
+}
+
+/// Acha o vídeo da sugestão ANTES da pergunta, para o balão mostrar o título
+/// de verdade. Assim o "Sim" vale para um vídeo que você viu qual é, e não para
+/// uma busca às cegas. `None` = não achou (o front oferece a busca normal).
+#[tauri::command]
+pub async fn procurar_video(consulta: String) -> Result<Option<Video>, String> {
+    let consulta = limpar_consulta(&consulta)?;
+    let video = primeiro_video(&consulta, titulo_tocando().await).await;
+    if let Some(v) = &video {
+        guardar(&PROPOSTOS, &v.id);
     }
+    Ok(video)
 }
 
 fn limpar_consulta(consulta: &str) -> Result<String, String> {
@@ -107,35 +147,37 @@ fn url_busca_youtube(consulta: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Acha o id do PRIMEIRO vídeo da busca do YouTube, sem API e sem chave.
-///
-/// Como: baixa a página de resultados (a mesma que o navegador baixaria) e
-/// procura o primeiro `"videoRenderer":{"videoId":"XXXXXXXXXXX"`, que é como o
-/// YouTube descreve cada vídeo da lista dentro do HTML.
-///
-/// PONTO FRACO (assumido): não é uma API oficial. Se o YouTube mudar o formato
-/// da página, isto devolve `None` e quem chamou abre a busca normal. Nunca
-/// abre nada que não seja youtube.com/watch?v=<id validado>.
 /// Título do que está tocando agora (para não reabrir o mesmo vídeo).
 async fn titulo_tocando() -> Option<String> {
     tauri::async_runtime::spawn_blocking(crate::contexto::titulo_midia).await.ok().flatten()
 }
 
-async fn primeiro_video(consulta: &str, evitar_titulo: Option<String>) -> Option<String> {
+/// Acha o melhor vídeo da busca do YouTube, sem API e sem chave.
+///
+/// Como: baixa a página de resultados (a mesma que o navegador baixaria) e
+/// procura cada `"videoRenderer":{"videoId":"XXXXXXXXXXX"`, que é como o
+/// YouTube descreve cada vídeo da lista dentro do HTML.
+///
+/// PONTO FRACO (assumido): não é uma API oficial. Se o YouTube mudar o formato
+/// da página, isto devolve `None` e o front oferece a busca normal. Nunca
+/// abre nada que não seja youtube.com/watch?v=<id validado>.
+async fn primeiro_video(consulta: &str, evitar_titulo: Option<String>) -> Option<Video> {
     let html = baixar_resultados(consulta).await?;
     let abertos: Vec<String> = ABERTOS.lock().map(|a| a.iter().cloned().collect()).unwrap_or_default();
-    let id = escolher_video(&html, evitar_titulo.as_deref(), &abertos);
-    if id.is_none() {
+    let video = escolher_video(&html, consulta, evitar_titulo.as_deref(), &abertos);
+    if video.is_none() {
         eprintln!("[buddy] não achei vídeo na página do YouTube (formato mudou?)");
     }
-    id
+    video
 }
 
 /// Um resultado da busca do YouTube.
-#[derive(Debug, PartialEq)]
-struct Video {
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Video {
     id: String,
     titulo: String,
+    /// "1:02:33". Vazio em transmissão ao vivo.
+    duracao: String,
     /// Número de visualizações (0 se não deu para ler, ex.: vídeo ao vivo).
     views: u64,
 }
@@ -166,6 +208,7 @@ async fn baixar_resultados(consulta: &str) -> Option<String> {
 fn extrair_videos(html: &str) -> Vec<Video> {
     const MARCA: &str = "\"videoRenderer\":{\"videoId\":\"";
     const TITULO: &str = "\"title\":{\"runs\":[{\"text\":\"";
+    const DURACAO: &str = "\"lengthText\":{";
     const VIEWS: &str = "\"viewCountText\":{\"simpleText\":\"";
     let mut videos = Vec::new();
     let mut resto = html;
@@ -187,19 +230,65 @@ fn extrair_videos(html: &str) -> Vec<Video> {
         }
         let bloco = &resto[..fim];
         let campo = |marca: &str| {
-            bloco.find(marca).map(|p| bloco[p + marca.len()..].split('"').next().unwrap_or("").to_string())
+            bloco.find(marca).map(|p| ate_aspas(&bloco[p + marca.len()..]).to_string())
         };
         // "1.661.081 visualizações" → 1661081 (só os dígitos; funciona em qualquer idioma).
         let views = campo(VIEWS)
             .map(|t| t.chars().filter(char::is_ascii_digit).collect::<String>())
             .and_then(|d| d.parse().ok())
             .unwrap_or(0);
-        videos.push(Video { id, titulo: campo(TITULO).unwrap_or_default(), views });
+        // lengthText tem um texto falado ("1 hora e 2 minutos") antes do "simpleText".
+        let duracao = bloco
+            .find(DURACAO)
+            .and_then(|p| bloco[p..].split("\"simpleText\":\"").nth(1)?.split('"').next())
+            .filter(|d| d.len() <= 8 && d.chars().all(|c| c.is_ascii_digit() || c == ':'))
+            .unwrap_or("")
+            .to_string();
+        let titulo = campo(TITULO).map(|t| desescapar(&t)).unwrap_or_default();
+        videos.push(Video { id, titulo, duracao, views });
         if videos.len() >= 10 {
             break;
         }
     }
     videos
+}
+
+/// O texto até a próxima aspa de verdade (uma aspa escapada, `\"`, não conta).
+fn ate_aspas(s: &str) -> &str {
+    let mut escapado = false;
+    for (i, c) in s.char_indices() {
+        match c {
+            _ if escapado => escapado = false,
+            '\\' => escapado = true,
+            '"' => return &s[..i],
+            _ => {}
+        }
+    }
+    ""
+}
+
+/// O título está dentro de um JSON, então "&" pode vir como `\u0026`.
+/// Quem desfaz isso é o próprio leitor de JSON.
+fn desescapar(s: &str) -> String {
+    serde_json::from_str::<String>(&format!("\"{s}\"")).unwrap_or_else(|_| s.to_string())
+}
+
+fn segundos(duracao: &str) -> u32 {
+    duracao.split(':').fold(0, |total, p| total * 60 + p.parse::<u32>().unwrap_or(0))
+}
+
+/// O título tem a ver com a busca? Basta uma palavra que não seja genérica.
+/// Sem isto, "o mais visto" às vezes era um vídeo famoso que não tinha nada a ver.
+fn combina(consulta: &str, titulo: &str) -> bool {
+    const GENERICAS: &[&str] =
+        &["live", "set", "mix", "full", "show", "concert", "festival", "boiler", "room", "para", "como", "with", "the"];
+    let titulo = normalizar(titulo);
+    let mut palavras = consulta
+        .split_whitespace()
+        .map(normalizar)
+        .filter(|p| p.chars().count() > 2 && !GENERICAS.contains(&p.as_str()))
+        .peekable();
+    palavras.peek().is_none() || palavras.any(|p| titulo.contains(&p))
 }
 
 /// Só letras e números, minúsculas: "MADEON - Mix | EC123" → "madeonmixec123".
@@ -224,15 +313,22 @@ fn mesmo_titulo(a: &str, b: &str) -> bool {
 /// visto entre os primeiros tende a ser o "canônico": oficial, festival,
 /// Boiler Room. Limitamos a 5 para não fugir do que a busca pediu.
 ///
-/// "Válido" = não é o vídeo que está tocando nem um que o Buddy já abriu.
-fn escolher_video(html: &str, evitar_titulo: Option<&str>, abertos: &[String]) -> Option<String> {
+/// "Válido" = tem a ver com a busca, tem pelo menos 1 minuto (nada de trechinho),
+/// não é o vídeo que está tocando nem um que o Parça já abriu.
+fn escolher_video(
+    html: &str,
+    consulta: &str,
+    evitar_titulo: Option<&str>,
+    abertos: &[String],
+) -> Option<Video> {
     let evitar = evitar_titulo.map(normalizar).filter(|t| t.len() >= 8);
     extrair_videos(html)
         .into_iter()
         .filter(|v| {
             let ja_aberto = abertos.contains(&v.id);
             let tocando = evitar.as_deref().is_some_and(|e| mesmo_titulo(e, &normalizar(&v.titulo)));
-            !ja_aberto && !tocando
+            let curto = !v.duracao.is_empty() && segundos(&v.duracao) < 60;
+            !ja_aberto && !tocando && !curto && combina(consulta, &v.titulo)
         })
         .take(5)
         // Em empate, max_by_key fica com o ÚLTIMO; com .rev() fica com o primeiro da lista.
@@ -240,7 +336,6 @@ fn escolher_video(html: &str, evitar_titulo: Option<&str>, abertos: &[String]) -
         .into_iter()
         .rev()
         .max_by_key(|v| v.views)
-        .map(|v| v.id)
 }
 
 #[cfg(test)]
@@ -264,13 +359,13 @@ mod testes {
     }
 
     // Formato igual ao da página real (conferido com curl), bem resumido.
-    const HTML: &str = r#"x "videoRenderer":{"videoId":"8Os0Ab1tKzE","t":1,"title":{"runs":[{"text":"MADEON - electric cleaners mix | EC123"}]},"viewCountText":{"simpleText":"5.838 visualizações"}} y "videoRenderer":{"videoId":"dQw4w9WgXcQ","title":{"runs":[{"text":"Madeon - Adventure Live"}]},"viewCountText":{"simpleText":"1.661.081 visualizações"}} z"#;
+    const HTML: &str = r#"x "videoRenderer":{"videoId":"8Os0Ab1tKzE","t":1,"title":{"runs":[{"text":"MADEON - electric cleaners mix | EC123"}]},"lengthText":{"accessibility":{"label":"45 minutos"},"simpleText":"45:10"},"viewCountText":{"simpleText":"5.838 visualizações"}} y "videoRenderer":{"videoId":"dQw4w9WgXcQ","title":{"runs":[{"text":"Madeon - Adventure Live"}]},"viewCountText":{"simpleText":"1.661.081 visualizações"}} z"#;
 
     #[test]
     fn extrai_ids_e_titulos() {
         let v = extrair_videos(HTML);
         assert_eq!(v.len(), 2);
-        assert_eq!(v[0], Video { id: "8Os0Ab1tKzE".into(), titulo: "MADEON - electric cleaners mix | EC123".into(), views: 5838 });
+        assert_eq!(v[0], Video { id: "8Os0Ab1tKzE".into(), titulo: "MADEON - electric cleaners mix | EC123".into(), duracao: "45:10".into(), views: 5838 });
         assert_eq!(v[1].views, 1_661_081);
     }
 
@@ -278,23 +373,48 @@ mod testes {
     fn pula_o_video_que_esta_tocando() {
         // Caso real: o título da mídia no Windows é o do vídeo aberto.
         let tocando = "MADEON - electric cleaners mix | electropop & french house | EC123";
-        assert_eq!(escolher_video(HTML, Some(tocando), &[]).as_deref(), Some("dQw4w9WgXcQ"));
+        assert_eq!(id(escolher_video(HTML, "Madeon live", Some(tocando), &[])).as_deref(), Some("dQw4w9WgXcQ"));
         // Sem nada tocando: o mais assistido (o 2º da lista, com 1,6 mi).
-        assert_eq!(escolher_video(HTML, None, &[]).as_deref(), Some("dQw4w9WgXcQ"));
+        assert_eq!(id(escolher_video(HTML, "Madeon live", None, &[])).as_deref(), Some("dQw4w9WgXcQ"));
     }
 
     #[test]
     fn pula_video_ja_aberto() {
         let abertos = vec!["dQw4w9WgXcQ".to_string()];
-        assert_eq!(escolher_video(HTML, None, &abertos).as_deref(), Some("8Os0Ab1tKzE"));
+        assert_eq!(id(escolher_video(HTML, "Madeon live", None, &abertos)).as_deref(), Some("8Os0Ab1tKzE"));
+    }
+
+    fn id(v: Option<Video>) -> Option<String> {
+        v.map(|v| v.id)
+    }
+
+    #[test]
+    fn famoso_que_nao_tem_a_ver_fica_de_fora() {
+        assert_eq!(escolher_video(HTML, "Justice live", None, &[]), None);
+        assert!(combina("Justice live", "JUSTICE | Coachella 2017"));
+        assert!(combina("live set", "qualquer coisa")); // só palavras genéricas: não filtra
+    }
+
+    #[test]
+    fn titulo_com_aspas_e_simbolos() {
+        assert_eq!(ate_aspas(r#"Ao \"vivo\" aqui","x""#), r#"Ao \"vivo\" aqui"#);
+        assert_eq!(desescapar(r#"Simon \u0026 \"Garfunkel\""#), r#"Simon & "Garfunkel""#);
+        assert_eq!(segundos("1:02:33"), 3753);
+    }
+
+    #[test]
+    fn so_abre_video_que_o_buddy_propos() {
+        guardar(&PROPOSTOS, "dQw4w9WgXcQ");
+        assert!(PROPOSTOS.lock().unwrap().contains(&"dQw4w9WgXcQ".to_string()));
+        assert!(!PROPOSTOS.lock().unwrap().contains(&"AAAAAAAAAAA".to_string()));
     }
 
     #[test]
     fn id_estranho_e_recusado() {
         // Tentativa de injetar algo na URL: tem que ser recusado.
         let html = r#""videoRenderer":{"videoId":"abc&evil=1x""#;
-        assert_eq!(escolher_video(html, None, &[]), None);
-        assert_eq!(escolher_video("<html>sem vídeos</html>", None, &[]), None);
+        assert_eq!(escolher_video(html, "abc", None, &[]), None);
+        assert_eq!(escolher_video("<html>sem vídeos</html>", "abc", None, &[]), None);
     }
 
     // Faz uma busca DE VERDADE no YouTube (precisa de internet), por isso
@@ -310,9 +430,8 @@ mod testes {
                 for v in extrair_videos(&html).iter().take(5) {
                     println!("  {:>10} views  {}", v.views, v.titulo);
                 }
-                let escolhido = escolher_video(&html, None, &[]);
-                let titulo = extrair_videos(&html).into_iter().find(|v| Some(&v.id) == escolhido.as_ref()).map(|v| v.titulo);
-                println!("  -> escolhido: {titulo:?}");
+                let escolhido = escolher_video(&html, busca, None, &[]);
+                println!("  -> escolhido: {escolhido:?}");
                 assert!(escolhido.is_some());
             }
         });

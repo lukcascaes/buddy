@@ -1,11 +1,11 @@
-//! Arquivo de configuração do Buddy.
+//! Arquivo de configuração do Parça.
 //!
 //! Fica em  %APPDATA%\com.buddy.desktop\config.toml  (criado na primeira execução).
 //! Pode ser editado pela janela de Configurações (bandeja → Configurações…)
 //! ou à mão, como opção avançada.
 //!
 //! Por que o Rust lê E grava o arquivo (e não o TypeScript)?
-//! Porque parte da config é usada SÓ no Rust e é sensível: a URL do Ollama e o
+//! Porque parte da config é usada SÓ no Rust e é sensível: o provedor de IA e o
 //! buscador. O front pode PEDIR para salvar (`salvar_config`), mas tudo passa por
 //! `validar` aqui antes de valer. Um bug no front não consegue gravar um valor perigoso.
 
@@ -19,8 +19,19 @@ use tauri::{AppHandle, Emitter, Manager};
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Config {
-    pub ollama_url: String,
-    pub modelo: String,
+    /// Quem pensa primeiro: "gemini" | "groq". O outro cobre, se tiver chave.
+    pub provedor: String,
+    pub modelo_groq: String,
+    pub modelo_gemini: String,
+    /// Ele pode olhar a tela quando você pede? O print vai para a nuvem, então o
+    /// padrão é NÃO (ver nuvem.rs).
+    pub visao_na_nuvem: bool,
+    /// Jeito de falar: "amigo" | "zoeiro" | "calmo".
+    pub personalidade: String,
+    /// Vem até perto do mouse para falar e depois volta para o canto.
+    pub perto_do_mouse: bool,
+    /// Lembra dos seus gostos entre uma sessão e outra (ver gostos.rs).
+    pub aprender_gostos: bool,
     pub buscador: String,
     /// Para onde o "Sim" leva: "youtube_tocar" | "youtube_busca" | "web".
     pub destino_sugestoes: String,
@@ -37,8 +48,13 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            ollama_url: "http://localhost:11434".into(),
-            modelo: "qwen2.5:7b".into(),
+            provedor: "gemini".into(),
+            modelo_groq: "openai/gpt-oss-120b".into(),
+            modelo_gemini: "gemini-3.5-flash-lite".into(),
+            visao_na_nuvem: false,
+            personalidade: "amigo".into(),
+            perto_do_mouse: true,
+            aprender_gostos: true,
             buscador: "https://www.google.com/search".into(),
             destino_sugestoes: "youtube_tocar".into(),
             intervalo_entre_falas_seg: 180,
@@ -48,6 +64,20 @@ impl Default for Config {
             balao_seg: 12,
             apps_ignorados: vec![],
             titulos_ignorados: vec![],
+        }
+    }
+}
+
+impl Config {
+    pub fn modelo_de(&self, p: crate::nuvem::Provedor, com_imagem: bool) -> &str {
+        match p {
+            // Os gpt-oss são os melhores do Groq em texto, mas não enxergam (medido:
+            // imagem → erro 400). Para o print, trocamos pelo que enxerga.
+            crate::nuvem::Provedor::Groq if com_imagem && self.modelo_groq.starts_with("openai/") => {
+                "qwen/qwen3.8-27b"
+            }
+            crate::nuvem::Provedor::Groq => &self.modelo_groq,
+            crate::nuvem::Provedor::Gemini => &self.modelo_gemini,
         }
     }
 }
@@ -68,18 +98,33 @@ fn gerar_arquivo(c: &Config) -> String {
     };
 
     format!(
-        r#"# Configuração do Buddy
+        r#"# Configuração do Parça
 # O jeito fácil de mudar isto é pela janela: ícone da bandeja → Configurações…
 # Editando à mão: salve e use "Recarregar do arquivo" na janela de Configurações.
 # Se apagar uma linha, o valor padrão é usado.
 
-# --- IA (Ollama) ---
-ollama_url = {ollama_url}
-# Qualquer modelo baixado com "ollama pull". Ex.: "llama3.2:3b" (mais leve)
-modelo = {modelo}
+# --- IA ---
+# Quem responde primeiro: "gemini" ou "groq". Se ele falhar, demorar ou o limite
+# grátis acabar, o outro responde (se você tiver as duas chaves).
+# A chave de API NÃO fica aqui: fica no cofre de senhas do Windows (Configurações → IA).
+provedor = {provedor}
+modelo_groq = {modelo_groq}
+modelo_gemini = {modelo_gemini}
+# Ele pode olhar a tela quando você segura o clique? O print é só da janela em que
+# você está (nunca das privadas), vai para a nuvem e não é salvo no PC. Atenção: no
+# plano gratuito do Gemini, o Google pode usar o conteúdo (com revisão humana).
+visao_na_nuvem = {visao_na_nuvem}
+
+# --- Jeito dele ---
+# "amigo", "zoeiro" ou "calmo"
+personalidade = {personalidade}
+# Vem até perto do mouse para falar e depois volta para o lugar
+perto_do_mouse = {perto_do_mouse}
+# Lembra do que você ouve, aceita e recusa (fica em gostos.json, nesta pasta)
+aprender_gostos = {aprender_gostos}
 
 # --- Ação "abrir busca" (o que o "Sim" faz) ---
-# "youtube_tocar" = abre o 1º vídeo do YouTube para a sugestão (se falhar, abre a busca)
+# "youtube_tocar" = abre o vídeo que apareceu no balão (se não achar um, abre a busca)
 # "youtube_busca" = abre a busca no YouTube
 # "web"           = abre a busca no buscador abaixo
 destino_sugestoes = {destino}
@@ -88,7 +133,7 @@ destino_sugestoes = {destino}
 buscador = {buscador}
 
 # --- Frequência ---
-# Tempo mínimo entre duas falas automáticas (clicar no Buddy ignora isso)
+# Tempo mínimo entre duas falas automáticas (clicar no Parça ignora isso)
 intervalo_entre_falas_seg = {intervalo}
 # Depois de "Agora não", não volta ao MESMO assunto por este tempo
 silencio_apos_recusa_min = {silencio}
@@ -100,7 +145,7 @@ leitura_contexto_seg = {leitura}
 balao_seg = {balao}
 
 # --- Privacidade ---
-# O Buddy JÁ ignora sempre (lista embutida, não dá para remover):
+# O Parça JÁ ignora sempre (lista embutida, não dá para remover):
 #   WhatsApp, Discord, Telegram, Signal, Slack, Teams, Outlook/Email/Thunderbird,
 #   gerenciadores de senha, bancos, Gmail/Hotmail, gov.br e abas anônimas.
 # Aqui você só ACRESCENTA. Ex.: apps_ignorados = ["Spotify.exe"]
@@ -108,8 +153,13 @@ apps_ignorados = {apps}
 # Trechos de título (sem diferenciar maiúsculas). Ex.: ["Projeto Secreto", "Notion"]
 titulos_ignorados = {titulos}
 "#,
-        ollama_url = texto(&c.ollama_url),
-        modelo = texto(&c.modelo),
+        provedor = texto(&c.provedor),
+        modelo_groq = texto(&c.modelo_groq),
+        modelo_gemini = texto(&c.modelo_gemini),
+        visao_na_nuvem = c.visao_na_nuvem,
+        personalidade = texto(&c.personalidade),
+        perto_do_mouse = c.perto_do_mouse,
+        aprender_gostos = c.aprender_gostos,
         buscador = texto(&c.buscador),
         destino = texto(&c.destino_sugestoes),
         intervalo = c.intervalo_entre_falas_seg,
@@ -137,7 +187,7 @@ impl EstadoConfig {
     }
 
     /// Cópia da config atual. Copiar (clone) evita segurar o lock por muito
-    /// tempo, por exemplo durante uma chamada ao Ollama de vários segundos.
+    /// tempo, por exemplo durante uma chamada à IA de vários segundos.
     pub fn ler(&self) -> Config {
         self.atual.read().map(|c| c.clone()).unwrap_or_default()
     }
@@ -178,32 +228,31 @@ pub const DESTINOS: [&str; 3] = ["youtube_tocar", "youtube_busca", "web"];
 fn validar(mut c: Config) -> Config {
     let padrao = Config::default();
 
-    // URLs: só aceitamos o que faz sentido para cada uma.
-    let ollama_ok = url::Url::parse(&c.ollama_url)
-        .map(|u| u.scheme() == "http" || u.scheme() == "https")
-        .unwrap_or(false);
-    if !ollama_ok {
-        eprintln!("[buddy] ollama_url inválida, usando padrão");
-        c.ollama_url = padrao.ollama_url.clone();
-    }
-    c.ollama_url = c.ollama_url.trim_end_matches('/').to_string();
-
     let buscador_ok = url::Url::parse(&c.buscador).map(|u| u.scheme() == "https").unwrap_or(false);
     if !buscador_ok {
         eprintln!("[buddy] buscador precisa ser https, usando padrão");
         c.buscador = padrao.buscador.clone();
     }
 
+    if !["amigo", "zoeiro", "calmo"].contains(&c.personalidade.as_str()) {
+        c.personalidade = padrao.personalidade.clone();
+    }
+    // Inclui configs antigas com provedor = "ollama" (a IA local saiu na v0.2).
+    if !["groq", "gemini"].contains(&c.provedor.as_str()) {
+        c.provedor = padrao.provedor.clone();
+    }
+    for (campo, padrao_m) in [(&mut c.modelo_groq, &padrao.modelo_groq), (&mut c.modelo_gemini, &padrao.modelo_gemini)] {
+        *campo = campo.trim().to_string();
+        if campo.is_empty() || campo.len() > 100 {
+            *campo = padrao_m.clone();
+        }
+    }
+
     if !DESTINOS.contains(&c.destino_sugestoes.as_str()) {
         c.destino_sugestoes = padrao.destino_sugestoes.clone();
     }
 
-    c.modelo = c.modelo.trim().to_string();
-    if c.modelo.is_empty() || c.modelo.len() > 100 {
-        c.modelo = padrao.modelo;
-    }
-
-    // Limites para ninguém transformar o Buddy num spammer (ou num peso para o PC).
+    // Limites para ninguém transformar o Parça num spammer (ou num peso para o PC).
     c.intervalo_entre_falas_seg = c.intervalo_entre_falas_seg.max(30);
     c.silencio_apos_recusa_min = c.silencio_apos_recusa_min.clamp(1, 24 * 60);
     c.leitura_contexto_seg = c.leitura_contexto_seg.clamp(1, 60);
@@ -298,7 +347,7 @@ mod testes {
         assert_eq!(toml::from_str::<Config>(&gerar_arquivo(&padrao)).unwrap(), padrao);
 
         let diferente = Config {
-            modelo: "llama3.2:3b".into(),
+            personalidade: "zoeiro".into(),
             apps_ignorados: vec!["Spotify.exe".into()],
             // Aspas e barra invertida não podem quebrar o arquivo:
             titulos_ignorados: vec![r#"Projeto "Secreto" \ v2"#.into()],
@@ -317,13 +366,13 @@ mod testes {
     fn valores_perigosos_sao_corrigidos() {
         let c = validar(Config {
             buscador: "file:///C:/Windows/System32/calc.exe".into(),
-            ollama_url: "javascript:alert(1)".into(),
+            provedor: "https://mal.com".into(),
             destino_sugestoes: "rodar_programa".into(),
             intervalo_entre_falas_seg: 1,
             ..Config::default()
         });
         assert_eq!(c.buscador, Config::default().buscador);
-        assert_eq!(c.ollama_url, Config::default().ollama_url);
+        assert_eq!(c.provedor, "gemini");
         assert_eq!(c.intervalo_entre_falas_seg, 30);
         assert_eq!(c.destino_sugestoes, "youtube_tocar");
     }
@@ -339,8 +388,12 @@ mod testes {
 
     #[test]
     fn campos_faltando_usam_padrao() {
-        let c: Config = toml::from_str("modelo = \"llama3.2:3b\"").unwrap();
-        assert_eq!(c.modelo, "llama3.2:3b");
+        // Arquivo da v0.1 (com Ollama): os campos que saíram são ignorados.
+        let c: Config =
+            toml::from_str("provedor = \"ollama\"\nmodelo = \"qwen2.5:7b\"\nbalao_seg = 20").unwrap();
+        let c = validar(c);
+        assert_eq!(c.provedor, "gemini");
+        assert_eq!(c.balao_seg, 20);
         assert_eq!(c.intervalo_entre_falas_seg, 180);
     }
 }

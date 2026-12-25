@@ -1,8 +1,8 @@
-//! O que o Buddy NUNCA pode ver, esteja ou não no modo "não perturbe".
+//! O que o Parça NUNCA pode ver, esteja ou não no modo "não perturbe".
 //!
 //! Por que uma lista embutida no código, além da config?
 //! A config é editável; se alguém apagar sem querer a linha `apps_ignorados`,
-//! o Buddy voltaria a enxergar o WhatsApp. Esta lista é o PISO: a config só
+//! o Parça voltaria a enxergar o WhatsApp. Esta lista é o PISO: a config só
 //! consegue ADICIONAR itens, nunca remover estes.
 //!
 //! Duas formas de bloquear:
@@ -44,7 +44,7 @@ const APPS: &[&str] = &[
 /// Cuidado ao adicionar palavras curtas: "rico" bloquearia "histórico", e
 /// "banco" bloquearia "banco de dados" (aula de BD!). Por isso só termos bem
 /// específicos. Na dúvida, um falso positivo aqui é aceitável: o pior que
-/// acontece é o Buddy ficar quieto.
+/// acontece é o Parça ficar quieto.
 const TITULOS: &[&str] = &[
     // Mensagens na web
     "whatsapp", "discord", "telegram", "messenger", "microsoft teams",

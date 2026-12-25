@@ -23,15 +23,19 @@ export interface Midia {
 }
 
 export interface Contexto {
-  /** null quando a janela ativa é o próprio Buddy, não tem título ou é privada. */
+  /** null quando a janela ativa é o próprio Parça, não tem título ou é privada. */
   janela: JanelaAtiva | null;
   midia: Midia | null;
   /**
    * true quando você está numa janela PRIVADA (WhatsApp, banco, e-mail...).
    * O Rust já apagou o título; aqui só sabemos "é privada", nada mais.
-   * Nesse estado o Buddy não puxa assunto (nem sobre a música).
+   * Nesse estado o Parça não puxa assunto (nem sobre a música).
    */
   privado: boolean;
+  /** Segundos sem mexer no mouse/teclado. */
+  ocioso_seg: number;
+  /** Jogo, apresentação ou vídeo em tela cheia. */
+  tela_cheia: boolean;
 }
 
 export function obterContexto(): Promise<Contexto> {
@@ -40,7 +44,7 @@ export function obterContexto(): Promise<Contexto> {
 
 /**
  * "Assinatura" do contexto: uma string que só muda quando algo RELEVANTE muda.
- * Na Fase 3/4, o Buddy só vai consultar o modelo quando esta assinatura mudar.
+ * O Parça só consulta o modelo quando esta assinatura mudar.
  *
  * Note o que fica DE FORA:
  * - `tocando` (pausar e despausar a mesma música não é assunto novo);
@@ -64,7 +68,7 @@ export interface OpcoesObservador {
 /**
  * Lê o contexto periodicamente e avisa quando ele muda.
  *
- * Detalhe: quando você clica no Buddy, a janela ativa vira ele mesmo e o Rust
+ * Detalhe: quando você clica no Parça, a janela ativa vira ele mesmo e o Rust
  * devolve `janela: null`. Nesse caso mantemos a ÚLTIMA janela conhecida, senão
  * cada clique no personagem pareceria "mudança de contexto".
  */
@@ -76,7 +80,7 @@ export function observarContexto(op: OpcoesObservador): void {
     try {
       const bruto = await obterContexto();
       // Ao entrar numa janela privada, esquecemos a anterior também: senão,
-      // clicando no Buddy de dentro do WhatsApp, ele comentaria a janela de antes
+      // clicando no Parça de dentro do WhatsApp, ele comentaria a janela de antes
       // como se você ainda estivesse nela.
       if (bruto.privado) ultimaJanela = null;
       else if (bruto.janela) ultimaJanela = bruto.janela;
@@ -84,6 +88,8 @@ export function observarContexto(op: OpcoesObservador): void {
         janela: bruto.privado ? null : (bruto.janela ?? ultimaJanela),
         midia: bruto.midia,
         privado: bruto.privado,
+        ocioso_seg: bruto.ocioso_seg,
+        tela_cheia: bruto.tela_cheia,
       };
       op.aoLer?.(novo);
 
@@ -92,7 +98,7 @@ export function observarContexto(op: OpcoesObservador): void {
         atual = novo;
         op.aoMudar(novo, anterior);
       } else {
-        atual = novo; // atualiza detalhes como `tocando` sem disparar evento
+        atual = novo; // atualiza detalhes como `ocioso_seg` sem disparar evento
       }
     } catch (erro) {
       console.warn("[buddy] erro lendo contexto:", erro);

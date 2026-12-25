@@ -49,14 +49,15 @@ body {
 }
 
 /* ---------------- Balão ----------------
-   Compacto de propósito (inspirado no vídeo de referência): o Buddy comenta,
+   Compacto de propósito (inspirado no vídeo de referência): o Parça comenta,
    não abre uma janela. Menos área = menos coisa cobrindo o que você faz. */
 
 .balao {
   position: relative;
   max-width: 230px;
-  padding: 8px 11px 7px;
-  border-radius: 14px;
+  padding: 7px 12px 6px;
+  /* Pílula: cantos bem redondos, como no vídeo de referência. */
+  border-radius: 18px;
   background: var(--balao-fundo);
   color: var(--balao-texto);
   border: 1px solid var(--balao-borda);
@@ -112,6 +113,12 @@ body {
   display: none;
 }
 
+/* display:flex abaixo sobrescreveria o atributo hidden; esta regra garante
+   que "sem botões" (narração) esconda mesmo. */
+.balao-botoes[hidden] {
+  display: none;
+}
+
 .balao-botoes {
   display: flex;
   gap: 6px;
@@ -155,12 +162,83 @@ body {
   display: none;
 }
 
+.btn-icone {
+  display: grid;
+  place-items: center;
+  padding: 4px 7px;
+  background: transparent;
+  color: var(--balao-texto);
+  opacity: 0.55;
+}
+.btn-icone:hover {
+  opacity: 1;
+  background: var(--cinza-btn);
+}
+.btn-icone svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.btn-icone[aria-pressed="true"] {
+  opacity: 1;
+  color: #fff;
+  background: var(--destaque);
+}
+
+.balao-form {
+  display: flex;
+  gap: 4px;
+  width: 206px;
+}
+.balao-form[hidden] {
+  display: none;
+}
+.balao-form input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 12.5px;
+  color: inherit;
+  background: var(--cinza-btn);
+  border: none;
+  border-radius: 999px;
+  padding: 5px 11px;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.balao-form input:focus {
+  box-shadow: 0 0 0 2px var(--destaque);
+}
+
+/* Pontinhos de "digitando": só existem enquanto a IA pensa num clique seu. */
+.balao.pontinhos .balao-texto {
+  width: 30px;
+  height: 8px;
+  margin: 5px 2px 3px;
+  background: radial-gradient(circle, currentColor 3px, transparent 3.5px) 0 0 / 10px 8px repeat-x;
+  animation: pontinhos 900ms ease-in-out infinite alternate;
+}
+.balao.pontinhos .balao-tempo {
+  display: none;
+}
+@keyframes pontinhos {
+  from {
+    opacity: 0.25;
+  }
+  to {
+    opacity: 0.8;
+  }
+}
+
 /* Barra de tempo: a animação CSS É o timer. Quando ela termina, o JS
    recebe "animationend" e esconde o balão. Com o mouse em cima, a animação
    pausa, então o balão não some enquanto você está lendo. */
 .balao-tempo {
-  margin-top: 7px;
+  margin-top: 6px;
   height: 2px;
+  opacity: 0.5;
   border-radius: 3px;
   background: var(--cinza-btn);
   overflow: hidden;
@@ -176,7 +254,9 @@ body {
 .balao.contando .balao-tempo span {
   animation: esvaziar var(--duracao, 12000ms) linear forwards;
 }
-.balao:hover .balao-tempo span {
+/* Narração (.narrando) não pausa: depois de clicar ou escrever, o mouse está SEMPRE
+   em cima do balão, e a conversa ficava parada no comentário (visto no teste real). */
+.balao:not(.narrando):hover .balao-tempo span {
   animation-play-state: paused;
 }
 @keyframes esvaziar {
@@ -290,6 +370,7 @@ body {
    Usamos display (e não opacity) porque o que está escondido nem é desenhado. */
 .rosto-feliz,
 .rosto-dormindo,
+.fones,
 .boca {
   display: none;
 }
@@ -299,7 +380,8 @@ body {
 }
 .buddy.feliz .rosto-feliz,
 .buddy.dormindo .rosto-dormindo,
-.buddy.triste .boca-triste {
+.buddy.triste .boca-triste,
+.buddy.ouvindo:not(.dormindo) .fones {
   display: inline;
 }
 /* ---- LED de status (lateral do rosto) ---- */
@@ -307,7 +389,7 @@ body {
   fill: var(--destaque);
   transition: fill 300ms ease;
 }
-/* Ollama não respondeu: vermelho. Tem prioridade sobre "pensando". */
+/* A IA não respondeu (ou falta a chave): vermelho. Tem prioridade sobre "pensando". */
 .buddy.offline .status {
   fill: #ef4444;
 }
@@ -337,6 +419,14 @@ body {
   to {
     opacity: 0.2;
   }
+}
+
+/* Olhando a tela: olhos arregalados, para você SABER que ele está olhando. */
+.buddy.olhando .piscar {
+  transform: scale(1.45, 1.3);
+}
+.buddy.olhando .status {
+  animation: pulsar 350ms ease-in-out infinite alternate;
 }
 
 /* Falando: só flutua (sem boca se mexendo, por escolha de design). */

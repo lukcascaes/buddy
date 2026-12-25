@@ -1,12 +1,13 @@
 {
   "name": "buddy",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "typecheck": "tsc",
+    "test": "vitest run",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -16,6 +17,7 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "typescript": "^5.6",
-    "vite": "^6"
+    "vite": "^6",
+    "vitest": "^3.2.7"
   }
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissões da janela do Buddy. No Tauri v2 o front só pode chamar o que estiver liberado aqui.",
+  "description": "Permissões da janela do Parça. No Tauri v2 o front só pode chamar o que estiver liberado aqui.",
   "windows": ["main"],
   "permissions": [
     "core:default",

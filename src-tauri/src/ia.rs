@@ -1,67 +1,85 @@
-//! Conversa com o Ollama (IA local).
+//! A ponte entre o front e a IA na nuvem.
 //!
 //! Por que pelo Rust e não com `fetch` no TypeScript?
-//! O front roda numa origem tipo `http://tauri.localhost`; o Ollama em
-//! `localhost:11434` só aceita origens que estejam na variável OLLAMA_ORIGINS,
-//! então um fetch do front esbarraria no CORS. O Rust não é navegador, então
-//! não existe CORS aqui. De quebra, o front não precisa de permissão de rede.
+//! - a CHAVE de API nunca passa pelo front (ver nuvem.rs);
+//! - o PRINT da tela também não: ele nasce e morre aqui no Rust;
+//! - o front não precisa de permissão de rede nenhuma (a CSP bloqueia tudo).
+//!
+//! Aqui mora a REGRA de quem responde: um provedor é o principal e o outro cobre.
+//! A conversa HTTP em si fica em nuvem.rs.
 
-use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use crate::config::EstadoConfig;
+use crate::config::{Config, EstadoConfig};
+use crate::nuvem::{self, Provedor};
 
-/// Corpo da requisição para POST /api/chat do Ollama.
-/// Só os campos que usamos; o resto fica no padrão do Ollama.
-#[derive(Serialize)]
-struct PedidoChat<'a> {
-    model: &'a str,
-    messages: Vec<Mensagem<'a>>,
-    /// false = resposta inteira de uma vez (mais simples que streaming).
-    stream: bool,
-    /// JSON Schema da resposta. O Ollama usa isso para OBRIGAR o modelo a gerar
-    /// JSON nesse formato ("structured outputs"). Ajuda muito modelos pequenos,
-    /// mas NÃO substitui a validação com zod no front.
-    format: serde_json::Value,
-    /// Quanto tempo o modelo fica carregado na memória depois do uso.
-    keep_alive: &'a str,
-    /// Modelos que "pensam antes de responder" (ex.: qwen3) fazem isso POR PADRÃO
-    /// no Ollama. Medido: com o raciocínio ligado, cada fala levava ~15 s e o
-    /// raciocínio gastava o limite de tokens, cortando o JSON (2 de 24 válidas).
-    /// Desligado sempre; modelos sem esse modo simplesmente ignoram.
-    think: bool,
-    options: Opcoes,
+/// Se o principal não respondeu neste tempo, perguntamos TAMBÉM ao outro e vale
+/// quem chegar primeiro. Custa um pedido a mais de vez em quando, mas evita ficar
+/// esperando 15 s num dia em que um provedor está lento. (Medido: o Gemini responde
+/// em ~2 s na mediana, e o Groq em ~0,6 s.)
+const ESPERA_TEXTO: Duration = Duration::from_millis(2_500);
+const ESPERA_IMAGEM: Duration = Duration::from_millis(7_000);
+
+/// O print preparado por `preparar_visao`, esperando o próximo `ask_llm`.
+/// Fica AQUI (no Rust) de propósito: a imagem nunca vai para o front.
+/// `take()` no uso garante que cada print é usado uma vez só e depois some.
+static PRINT_PENDENTE: Mutex<Option<String>> = Mutex::new(None);
+
+/// A última pergunta deu certo? (para o LED de status)
+static ULTIMA_FALHOU: Mutex<bool> = Mutex::new(false);
+
+/// Tira o print da janela em que o usuário estava e guarda para o próximo
+/// `ask_llm`. Devolve true se conseguiu (false: janela privada, minimizada,
+/// visão desligada na config...). O front usa isso para avisar o modelo.
+#[tauri::command]
+pub async fn preparar_visao(estado: tauri::State<'_, EstadoConfig>) -> Result<bool, String> {
+    let cfg = estado.ler();
+    if !cfg.visao_na_nuvem {
+        println!("[buddy] visão: desligada nas Configurações");
+        return Ok(false);
+    }
+    // GDI é bloqueante: fora da thread da janela.
+    let print = tauri::async_runtime::spawn_blocking(move || {
+        crate::captura::capturar(&cfg.apps_ignorados, &cfg.titulos_ignorados)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let conseguiu = print.is_some();
+    if let Ok(mut pendente) = PRINT_PENDENTE.lock() {
+        *pendente = print;
+    }
+    Ok(conseguiu)
 }
 
-#[derive(Serialize)]
-struct Mensagem<'a> {
-    role: &'a str,
-    content: &'a str,
+/// Quem pode responder agora, em ordem: principal primeiro, reserva depois.
+/// Fica de fora quem não tem chave e quem acabou de dizer "limite atingido".
+fn candidatos(cfg: &Config, com_imagem: bool) -> Result<Vec<(Provedor, String)>, String> {
+    let principal = Provedor::de(&cfg.provedor).unwrap_or(Provedor::Gemini);
+    let com_chave: Vec<Provedor> = [principal, principal.outro()]
+        .into_iter()
+        .filter(|p| nuvem::ler_chave(*p).is_some())
+        .collect();
+    if com_chave.is_empty() {
+        return Err("sem_chave".into());
+    }
+    let livres: Vec<_> = com_chave
+        .into_iter()
+        .filter(|p| !nuvem::descansando(*p))
+        .map(|p| (p, cfg.modelo_de(p, com_imagem).to_string()))
+        .collect();
+    if livres.is_empty() {
+        return Err("limite".into());
+    }
+    Ok(livres)
 }
 
-#[derive(Serialize)]
-struct Opcoes {
-    /// Criatividade (0 = sempre igual, 1+ = mais variado).
-    temperature: f32,
-    /// Limite de tokens na resposta: a fala é curta, então isso evita
-    /// o modelo "desembestar" e ficar gerando por muito tempo.
-    num_predict: u32,
-}
-
-#[derive(Deserialize)]
-struct RespostaChat {
-    message: MensagemResposta,
-}
-
-#[derive(Deserialize)]
-struct MensagemResposta {
-    content: String,
-}
-
-/// Comando chamado pelo front: `invoke("ask_llm", { sistema, prompt, formato })`.
+/// Comando chamado pelo front: `invoke("ask_llm", { sistema, prompt, formato, usarImagem })`.
 ///
 /// Devolve o TEXTO CRU que o modelo gerou. Quem interpreta e valida é o TypeScript
 /// (com zod), porque as regras de "o que é uma resposta aceitável" ficam lá.
+///
+/// Erros que o front reconhece pelo começo do texto: "sem_chave", "limite", "falhou".
 #[tauri::command]
 pub async fn ask_llm(
     // `State` é injetado pelo Tauri (não vem do front). O `'_` é um "lifetime":
@@ -70,100 +88,84 @@ pub async fn ask_llm(
     sistema: String,
     prompt: String,
     formato: serde_json::Value,
+    // true = anexar o print preparado por `preparar_visao` (se houver).
+    usar_imagem: bool,
 ) -> Result<String, String> {
-    // Copiamos a config ANTES do `.await` abaixo, para não segurar o lock
-    // durante os segundos em que o Ollama está pensando.
+    // Sempre "consome" o print pendente: se esta chamada não for usá-lo, ele
+    // é descartado em vez de ficar na memória esperando.
+    let imagem = PRINT_PENDENTE.lock().ok().and_then(|mut p| p.take());
     let cfg = estado.ler();
+    // Confere a permissão DE NOVO: ela pode ter sido desligada entre o print e aqui.
+    let imagem = if usar_imagem && cfg.visao_na_nuvem { imagem } else { None };
 
-    // Um cliente por chamada é ok aqui (o Buddy fala de vez em quando).
-    // O timeout é longo porque a PRIMEIRA chamada carrega o modelo na memória,
-    // o que pode levar dezenas de segundos sem placa de vídeo.
-    let cliente = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let resultado = perguntar(&cfg, &sistema, &prompt, &formato, imagem.as_deref()).await;
+    if let Ok(mut f) = ULTIMA_FALHOU.lock() {
+        *f = resultado.is_err();
+    }
+    resultado
+}
 
-    let pedido = PedidoChat {
-        model: &cfg.modelo,
-        messages: vec![
-            Mensagem { role: "system", content: &sistema },
-            Mensagem { role: "user", content: &prompt },
-        ],
-        stream: false,
-        format: formato,
-        keep_alive: "10m",
-        think: false,
-        options: Opcoes { temperature: 0.7, num_predict: 200 },
+pub async fn perguntar(
+    cfg: &Config,
+    sistema: &str,
+    prompt: &str,
+    formato: &serde_json::Value,
+    imagem: Option<&str>,
+) -> Result<String, String> {
+    let lista = candidatos(cfg, imagem.is_some())?;
+    let consultar = |i: usize| {
+        let (p, modelo) = lista[i].clone();
+        async move {
+            let inicio = Instant::now();
+            let r = nuvem::conversar(p, &modelo, sistema, prompt, formato, imagem).await;
+            let ms = inicio.elapsed().as_millis();
+            match &r {
+                Ok(_) => println!("[buddy] ia: {} respondeu em {ms} ms", p.nome()),
+                Err(e) => println!("[buddy] ia: {} falhou em {ms} ms ({e})", p.nome()),
+            }
+            r.map_err(|e| e.codigo())
+        }
     };
 
-    let resposta = cliente
-        .post(format!("{}/api/chat", cfg.ollama_url))
-        .json(&pedido)
-        .send()
-        .await
-        .map_err(|e| format!("Ollama não respondeu ({}). Ele está aberto? Detalhe: {e}", cfg.ollama_url))?;
-
-    if !resposta.status().is_success() {
-        let status = resposta.status();
-        let corpo = resposta.text().await.unwrap_or_default();
-        // Erro mais comum: modelo não baixado → status 404 com "model not found".
-        return Err(format!("Ollama devolveu {status}: {corpo}"));
+    if lista.len() == 1 {
+        return consultar(0).await;
     }
 
-    let dados: RespostaChat = resposta.json().await.map_err(|e| e.to_string())?;
-    Ok(dados.message.content)
+    let espera = if imagem.is_some() { ESPERA_IMAGEM } else { ESPERA_TEXTO };
+    // `pin!` fixa a tarefa na memória para podermos esperá-la em dois momentos.
+    let mut principal = std::pin::pin!(consultar(0));
+    tokio::select! {
+        r = &mut principal => match r {
+            Ok(t) => return Ok(t),
+            Err(_) => return consultar(1).await, // falhou rápido: vai direto ao outro
+        },
+        _ = tokio::time::sleep(espera) => {}
+    }
+
+    println!("[buddy] ia: {} está demorando, chamando {} também", lista[0].0.nome(), lista[1].0.nome());
+    let mut reserva = std::pin::pin!(consultar(1));
+    // Quem responder CERTO primeiro ganha; se um falhar, esperamos o outro.
+    // O que sobrar é cancelado sozinho ao sair da função.
+    tokio::select! {
+        r = &mut principal => match r { Ok(t) => Ok(t), Err(_) => reserva.await },
+        r = &mut reserva => match r { Ok(t) => Ok(t), Err(_) => principal.await },
+    }
 }
 
-/// O Ollama está no ar? Usado pelo LED de status (vermelho = fora do ar).
+/// Situação da IA, para o LED e as Configurações: "ok" | "sem_chave" | "falhou".
 ///
-/// Bate em GET /api/version, a rota mais leve do Ollama (não carrega modelo
-/// nenhum). Timeout curto: se ele não responder em 2s, para o Buddy é "fora".
+/// Não faz pedido nenhum: olha se existe chave e como foi a última conversa.
+/// (Um "ping" por minuto gastaria a cota grátis à toa.)
 #[tauri::command]
-pub async fn ollama_ok(estado: tauri::State<'_, EstadoConfig>) -> Result<bool, String> {
-    let url = format!("{}/api/version", estado.ler().ollama_url);
-    let cliente = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(cliente
-        .get(url)
-        .send()
-        .await
-        .map(|r| r.status().is_success())
-        .unwrap_or(false))
-}
-
-#[derive(Deserialize)]
-struct RespostaTags {
-    models: Vec<ModeloOllama>,
-}
-
-#[derive(Deserialize)]
-struct ModeloOllama {
-    name: String,
-}
-
-/// Modelos baixados no Ollama (o que aparece em `ollama list`).
-/// Usado pela janela de Configurações para escolher o modelo numa lista,
-/// em vez de digitar o nome e errar uma letra.
-#[tauri::command]
-pub async fn listar_modelos(estado: tauri::State<'_, EstadoConfig>) -> Result<Vec<String>, String> {
-    let url = format!("{}/api/tags", estado.ler().ollama_url);
-    let cliente = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let tags: RespostaTags = cliente
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| "o Ollama não está respondendo".to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut nomes: Vec<String> = tags.models.into_iter().map(|m| m.name).collect();
-    nomes.sort();
-    Ok(nomes)
+pub fn estado_ia() -> &'static str {
+    let tem_chave = [Provedor::Gemini, Provedor::Groq].iter().any(|p| nuvem::ler_chave(*p).is_some());
+    if !tem_chave {
+        "sem_chave"
+    } else if ULTIMA_FALHOU.lock().map(|f| *f).unwrap_or(false) {
+        "falhou"
+    } else {
+        "ok"
+    }
 }
 
 /// Só para DEPURAR: o front manda suas linhas de log "[buddy] ..." para cá e
@@ -179,7 +181,7 @@ pub fn log_front(linha: String) {
 #[cfg(test)]
 mod testes {
     /// Regressão do "me deu um branco": a ordem das chaves do esquema TEM que
-    /// chegar ao Ollama como o front mandou (falar → fala → acao).
+    /// chegar ao modelo como o front mandou (falar → fala → acao).
     #[test]
     fn esquema_mantem_ordem_das_chaves() {
         let original = r#"{"properties":{"falar":1,"fala":2,"acao":3}}"#;

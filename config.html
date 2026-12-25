@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Buddy · Configurações</title>
+    <title>Parça · Configurações</title>
     <link rel="stylesheet" href="/src/configuracoes/estilo.css" />
     <script type="module" src="/src/configuracoes/main.ts"></script>
   </head>
@@ -17,7 +17,7 @@
       <!-- ===================== Início ===================== -->
       <section class="tela" id="tela-inicio">
         <header class="topo">
-          <h1 class="logo">buddy<span>.</span></h1>
+          <h1 class="logo">parça<span>.</span></h1>
           <p class="sub">Seu pequeno companheiro de mesa</p>
         </header>
 
@@ -48,7 +48,7 @@
             <button class="linha" data-ir="memoria" type="button">
               <svg class="icone" viewBox="0 0 24 24"><path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a3 3 0 0 0-3-1Z" /><path d="M15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1" /></svg>
               <span class="rotulo">Memória</span>
-              <span class="valor">Só neste PC</span>
+              <span class="valor" id="valor-memoria"></span>
               <span class="seta">›</span>
             </button>
           </li>
@@ -64,6 +64,14 @@
               <svg class="icone" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" /><path d="M9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4" /></svg>
               <span class="rotulo">IA</span>
               <span class="valor" id="valor-ia"></span>
+              <span class="seta">›</span>
+            </button>
+          </li>
+          <li>
+            <button class="linha" data-ir="jeito" type="button">
+              <svg class="icone" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5v.5M15 9.5v.5" /></svg>
+              <span class="rotulo">Meu jeito</span>
+              <span class="valor" id="valor-jeito"></span>
               <span class="seta">›</span>
             </button>
           </li>
@@ -86,7 +94,7 @@
         </ul>
 
         <footer class="rodape">
-          <span>Buddy v0.1.0 — Feito pra não atrapalhar.</span>
+          <span>Parça v0.2.0 — Feito pra não atrapalhar.</span>
           <span class="avancado">
             Arquivo:
             <button type="button" class="link" id="abrir-arquivo">abrir</button> ·
@@ -134,28 +142,115 @@
         <button class="voltar" type="button">‹ Voltar</button>
         <h2>Memória</h2>
         <p class="explica">
-          Eu lembro do que você fez nos últimos minutos (quais programas, quais músicas) e do
-          que eu já disse, pra não ser repetitivo.
+          Lembro das últimas horas (programas, músicas e o que já conversamos) só enquanto estou
+          aberto. E, se você deixar, aprendo seus gostos de um dia pro outro.
         </p>
+        <label class="linha linha-campo">
+          <span class="rotulo">Aprender meus gostos</span>
+          <input type="checkbox" class="chave" id="aprender" />
+        </label>
         <ul class="fatos">
-          <li>Fica só na memória do PC: nada vai pro disco nem pra internet.</li>
-          <li>Janelas escondidas não entram.</li>
-          <li>Tudo some quando eu fecho.</li>
+          <li>Os gostos ficam num arquivo neste PC (gostos.json).</li>
+          <li>Um resumo vai junto nas perguntas à IA (Gemini ou Groq), senão eu não teria como usar.</li>
+          <li>Janelas escondidas e títulos de janela não entram nos gostos.</li>
         </ul>
+
+        <h3>O que você me contou</h3>
+        <ul class="chips editavel" id="gostos-fatos"></ul>
+        <h3>Quem você mais ouve</h3>
+        <ul class="chips editavel" id="gostos-artistas"></ul>
+        <h3>Sugestões que você curtiu</h3>
+        <ul class="chips editavel" id="gostos-aceitou"></ul>
+        <h3>Sugestões que você recusou</h3>
+        <ul class="chips editavel" id="gostos-recusou"></ul>
+
         <button type="button" class="botao" id="esquecer">Esquecer tudo agora</button>
         <p class="aviso" id="aviso-memoria" hidden>Pronto, esqueci. 🫧</p>
+      </section>
+
+      <!-- ===================== Meu jeito ===================== -->
+      <section class="tela" id="tela-jeito" hidden>
+        <button class="voltar" type="button">‹ Voltar</button>
+        <h2>Meu jeito</h2>
+        <label class="campo">
+          <span>Personalidade</span>
+          <select id="personalidade">
+            <option value="amigo">Amigo: bem-humorado e curioso</option>
+            <option value="zoeiro">Zoeiro: piada rápida e sarcasmo leve</option>
+            <option value="calmo">Calmo: fala pouco e com gentileza</option>
+          </select>
+        </label>
+        <label class="linha linha-campo">
+          <span class="rotulo">Ir até o mouse pra falar</span>
+          <input type="checkbox" class="chave" id="perto" />
+        </label>
+        <p class="dica">Quando eu puxo assunto, vou até perto do seu mouse e depois volto pro meu canto.</p>
+        <label class="linha linha-campo">
+          <span class="rotulo">Iniciar com o Windows</span>
+          <input type="checkbox" class="chave" id="autoinicio" />
+        </label>
+        <p class="dica">Em tela cheia (jogo, filme, apresentação) eu sempre fico quieto.</p>
       </section>
 
       <!-- ===================== IA ===================== -->
       <section class="tela" id="tela-ia" hidden>
         <button class="voltar" type="button">‹ Voltar</button>
         <h2>IA</h2>
-        <p class="explica">Eu penso com um modelo que roda no seu PC, pelo Ollama. Nada vai pra internet.</p>
-        <label class="campo">
-          <span>Modelo</span>
-          <select id="modelo"></select>
+        <p class="explica">
+          Uso duas IAs gratuitas na nuvem. Uma responde primeiro e a outra cobre quando ela
+          falha, demora ou bate no limite. Com uma chave só eu já funciono.
+        </p>
+
+        <div class="provedor" data-provedor="gemini">
+          <div class="provedor-topo">
+            <strong>Gemini</strong>
+            <span class="selo" data-selo></span>
+            <button type="button" class="link" data-principal>usar primeiro</button>
+          </div>
+          <p class="dica">O mais esperto dos dois e o melhor pra olhar a tela. ~2 s por resposta.</p>
+          <form class="adicionar" data-form>
+            <!-- type=password: não aparece na tela; autocomplete off: o navegador não guarda -->
+            <input name="chave" type="password" autocomplete="off" placeholder="cole a chave (aistudio.google.com/apikey)" />
+            <button type="submit">Salvar</button>
+          </form>
+          <div data-com-chave>
+            <label class="campo"><span>Modelo</span><select data-modelo></select></label>
+            <div class="uso" data-uso></div>
+            <button type="button" class="link" data-remover>remover chave</button>
+          </div>
+        </div>
+
+        <div class="provedor" data-provedor="groq">
+          <div class="provedor-topo">
+            <strong>Groq</strong>
+            <span class="selo" data-selo></span>
+            <button type="button" class="link" data-principal>usar primeiro</button>
+          </div>
+          <p class="dica">O mais rápido: ~0,6 s. Limite menor por minuto.</p>
+          <form class="adicionar" data-form>
+            <!-- type=password: não aparece na tela; autocomplete off: o navegador não guarda -->
+            <input name="chave" type="password" autocomplete="off" placeholder="cole a chave (console.groq.com/keys)" />
+            <button type="submit">Salvar</button>
+          </form>
+          <div data-com-chave>
+            <label class="campo"><span>Modelo</span><select data-modelo></select></label>
+            <div class="uso" data-uso></div>
+            <button type="button" class="link" data-remover>remover chave</button>
+          </div>
+        </div>
+
+        <label class="linha linha-campo">
+          <span class="rotulo">Posso olhar a tela quando você pedir</span>
+          <input type="checkbox" class="chave" id="visao" />
         </label>
-        <p class="dica" id="dica-ia">Modelos maiores são mais espertos e mais lentos.</p>
+        <p class="dica">
+          Segure o clique em mim, ou use o olho na conversa: tiro um print só da janela em que
+          você está, mando pra IA e descarto. Nunca de janelas escondidas, nunca sozinho.
+        </p>
+        <p class="dica">
+          Bom saber: os títulos das janelas e o nome da música vão pra IA. No plano grátis do
+          Gemini, o Google pode usar o que é enviado, com revisão humana.
+        </p>
       </section>
 
       <!-- ===================== Sugestões ===================== -->
@@ -174,8 +269,8 @@
           </select>
         </label>
         <p class="dica">
-          Se tiver música tocando, eu pauso antes. "Toco o vídeo" abre o primeiro resultado do
-          YouTube; se não der, abro a busca.
+          Se tiver música tocando, eu pauso antes. No "Toco o vídeo", o título aparece no balão
+          antes de você decidir; se eu não achar um bom, ofereço a busca.
         </p>
       </section>
 

@@ -6,37 +6,54 @@
  * então `JSON.parse(texto) as RespostaModelo` seria só uma promessa sem garantia.
  * Saída de modelo de IA é o exemplo perfeito de dado em que não se confia.
  *
- * Este mesmo esquema é convertido em JSON Schema e mandado ao Ollama, que o usa
+ * Este mesmo esquema é convertido em JSON Schema e mandado para a API, que o usa
  * para forçar o formato na geração. Uma fonte de verdade, dois usos.
+ *
+ * A ORDEM dos campos importa: o modelo escreve de cima para baixo, então ele
+ * comenta (fala), decide o que oferecer (acao) e só então escreve a pergunta.
  */
 
 import { z } from "zod";
 
-/** A única ação que existe. Qualquer outro "tipo" falha na validação. */
-export const AcaoAbrirBusca = z.object({
-  tipo: z.literal("abrir_busca"),
-  consulta: z.string().trim().min(2).max(80),
+/** As únicas ações que o modelo pode PEDIR. Qualquer outro "tipo" falha na validação. */
+const TIPOS = ["nenhuma", "abrir_busca", "pausar_midia", "continuar_midia", "proxima_faixa"] as const;
+
+/**
+ * Formato "achatado" (sem união de objetos): modelos pequenos erram menos assim,
+ * e nem toda API aceita `anyOf` no esquema.
+ */
+const Bruta = z.object({
+  falar: z.boolean(),
+  fala: z.string().trim().max(400),
+  acao: z.enum(TIPOS),
+  /** Só para "abrir_busca". */
+  consulta: z.string().trim().max(100),
+  /** A oferta, que aparece com os botões. Só existe se houver ação. */
+  pergunta: z.string().trim().max(200),
+  /** O que dizer depois que a sugestão abrir ("esse aqui é clássico"). */
+  depois: z.string().trim().max(140),
+  /** Um fato que você CONTOU e vale lembrar ("prefere jogar à noite"). */
+  lembrar: z.string().trim().max(140),
 });
 
-export const RespostaModelo = z
-  .object({
-    falar: z.boolean(),
-    fala: z.string().trim().max(200),
-    acao: AcaoAbrirBusca.nullable(),
-  })
-  // Regras que envolvem mais de um campo:
-  .refine((r) => !r.falar || r.fala.length > 0, {
-    message: "falar=true com fala vazia",
-  })
-  .refine((r) => r.acao === null || r.falar, {
-    message: "ação sem fala (o usuário precisa ser perguntado)",
-  });
+export type AcaoModelo =
+  | { tipo: "abrir_busca"; consulta: string }
+  | { tipo: "pausar_midia" }
+  | { tipo: "continuar_midia" }
+  | { tipo: "proxima_faixa" };
 
-export type RespostaModelo = z.infer<typeof RespostaModelo>;
-export type Acao = z.infer<typeof AcaoAbrirBusca>;
+export interface RespostaModelo {
+  falar: boolean;
+  fala: string;
+  /** null quando não há nada a oferecer (e aí `pergunta` também é vazia). */
+  acao: AcaoModelo | null;
+  pergunta: string;
+  depois: string;
+  lembrar: string;
+}
 
-/** JSON Schema para o parâmetro `format` do Ollama. */
-export const formatoOllama = z.toJSONSchema(RespostaModelo);
+/** JSON Schema mandado para a API. */
+export const formatoResposta = z.toJSONSchema(Bruta);
 
 /**
  * Converte o texto cru do modelo em uma resposta válida, ou `null`.
@@ -45,16 +62,37 @@ export const formatoOllama = z.toJSONSchema(RespostaModelo);
 export function interpretarResposta(texto: string): RespostaModelo | null {
   let json: unknown;
   try {
-    json = JSON.parse(texto);
+    // Alguns modelos embrulham o JSON em ```json ... ``` mesmo pedindo para não.
+    json = JSON.parse(texto.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""));
   } catch {
     console.warn("[buddy] modelo devolveu algo que não é JSON:", texto);
     return null;
   }
 
-  const resultado = RespostaModelo.safeParse(json);
-  if (!resultado.success) {
-    console.warn("[buddy] JSON do modelo fora do formato:", z.prettifyError(resultado.error), json);
+  // Campo de texto ausente ou null conta como vazio: não vale jogar fora uma fala
+  // boa só porque o modelo pulou o "lembrar". `falar` e `fala` continuam obrigatórios.
+  if (json && typeof json === "object" && !Array.isArray(json)) {
+    const o = json as Record<string, unknown>;
+    o.acao ??= "nenhuma";
+    for (const campo of ["consulta", "pergunta", "depois", "lembrar"]) o[campo] ??= "";
+  }
+
+  const r = Bruta.safeParse(json);
+  if (!r.success) {
+    console.warn("[buddy] JSON do modelo fora do formato:", z.prettifyError(r.error), json);
     return null;
   }
-  return resultado.data;
+  const { falar, fala, consulta, pergunta, depois, lembrar } = r.data;
+  if (falar && !fala) return null;
+
+  let acao: AcaoModelo | null = null;
+  if (falar && r.data.acao === "abrir_busca") {
+    acao = consulta.length >= 2 ? { tipo: "abrir_busca", consulta } : null;
+  } else if (falar && r.data.acao !== "nenhuma" && r.data.acao !== "abrir_busca") {
+    acao = { tipo: r.data.acao };
+  }
+  // Pergunta sem ação não teria o que fazer no "sim": some com ela.
+  // Ação sem pergunta também não vale: você precisa ser perguntado.
+  if (!pergunta) acao = null;
+  return { falar, fala, acao, pergunta: acao ? pergunta : "", depois: acao ? depois : "", lembrar };
 }

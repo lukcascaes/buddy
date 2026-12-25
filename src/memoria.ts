@@ -1,5 +1,5 @@
 /**
- * Memória curta do Buddy: o que você fez nos últimos minutos e o que ele já disse.
+ * Memória curta do Parça: o que você fez nos últimos minutos e o que ele já disse.
  *
  * Por que isso deixa o modelo "mais esperto"?
  * Antes ele recebia só uma FOTO ("janela X, música Y"). Com uma foto, o melhor
@@ -8,7 +8,7 @@
  * e você já recusou uma sugestão parecida"), ele tem assunto de verdade.
  *
  * Regras de privacidade desta memória:
- * - fica só na RAM (some ao fechar o app; nada vai para disco);
+ * - fica só na RAM (some ao fechar o app; o que dura entre sessões é o gostos.ts);
  * - janelas privadas não entram (o Rust já entrega sem título);
  * - ao modelo vão só NOMES DE PROGRAMA e minutos, não a lista de títulos.
  */
@@ -52,8 +52,12 @@ export interface ResumoMemoria {
   ultimos_30_min: { app: string; min: number }[];
   /** Últimas faixas, da mais recente para a mais antiga. */
   faixas_recentes: string[];
-  /** O que o Buddy disse recentemente e como você reagiu. */
+  /** O que o Parça disse recentemente e como você reagiu. */
   suas_falas_recentes: { ha_min: number; fala: string; ofereceu?: string; reacao: Reacao | null }[];
+  /** Últimas mensagens entre você e ele (só se houve conversa). */
+  conversa?: { quem: "pessoa" | "parça"; texto: string }[];
+  /** Quanto tempo você ficou longe (só ao voltar). */
+  min_ausente?: number;
   /** Buscas que NÃO devem ser sugeridas agora (recusadas/ignoradas há pouco). */
   nao_sugerir?: string[];
 }
@@ -94,17 +98,26 @@ const MAX_TRECHOS = 2000; // teto de segurança (cada trecho é ~100 bytes)
 const BURACO_MS = 2 * 60_000;
 const MAX_FAIXAS = 20;
 const MAX_FALAS = 8;
+const MAX_CONVERSA = 12;
+/** Depois disso, uma conversa parada é outra conversa. */
+const CONVERSA_MS = 30 * 60_000;
 
 export class Memoria {
   private trechos: Trecho[] = [];
   private faixas: Faixa[] = [];
   private falas: FalaLembrada[] = [];
+  private conversa: { quando: number; quem: "pessoa" | "parça"; texto: string }[] = [];
 
   /** "Esquecer tudo agora" (janela de Configurações → Memória). */
   limpar(): void {
     this.trechos = [];
     this.faixas = [];
     this.falas = [];
+    this.conversa = [];
+  }
+
+  registrarMensagem(quem: "pessoa" | "parça", texto: string, agora: number): void {
+    this.conversa = [...this.conversa, { quando: agora, quem, texto }].slice(-MAX_CONVERSA);
   }
 
   /** Chamado a CADA leitura de contexto (não só quando muda). */
@@ -141,7 +154,7 @@ export class Memoria {
     if (this.faixas.length > MAX_FAIXAS) this.faixas.shift();
   }
 
-  /** Guarda uma fala do Buddy. Devolve um id para registrar a reação depois. */
+  /** Guarda uma fala do Parça. Devolve um id para registrar a reação depois. */
   registrarFala(texto: string, agora: number, ofereceu?: string): number {
     this.falas.push({ quando: agora, texto, ofereceu, reacao: ofereceu ? null : "so_falou" });
     if (this.falas.length > MAX_FALAS) this.falas.shift();
@@ -221,6 +234,10 @@ export class Memoria {
           reacao: f.reacao,
         })),
     };
+
+    // Só vai se VOCÊ falou algo: as falas soltas dele já estão em suas_falas_recentes.
+    const recente = this.conversa.filter((m) => agora - m.quando < CONVERSA_MS);
+    if (recente.some((m) => m.quem === "pessoa")) r.conversa = recente.map(({ quem, texto }) => ({ quem, texto }));
 
     const ultimo = this.trechos.at(-1);
     // Avisa o modelo ANTES, em vez de só descartar depois (o filtro jaRecusou
